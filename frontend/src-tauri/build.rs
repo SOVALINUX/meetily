@@ -1,5 +1,7 @@
 #[path = "build/ffmpeg.rs"]
 mod ffmpeg;
+#[path = "build/onnxruntime.rs"]
+mod onnxruntime;
 
 fn main() {
     emit_local_build_time();
@@ -17,8 +19,9 @@ fn main() {
         // The swift-rs crate build will be handled in the enhanced_macos crate's build.rs
     }
 
-    // Download and bundle FFmpeg binary at build-time
+    // Download and bundle FFmpeg binary at build-time to eliminate runtime download delays
     ffmpeg::ensure_ffmpeg_binary();
+    onnxruntime::ensure_onnxruntime_runtime();
 
     tauri_build::build()
 }
