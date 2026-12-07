@@ -5,6 +5,7 @@ import { CurrentMeeting, useSidebar } from '@/components/Sidebar/SidebarProvider
 import { invoke as invokeTauri } from '@tauri-apps/api/core';
 import { toast } from 'sonner';
 import Analytics from '@/lib/analytics';
+import { useConfig } from '@/contexts/ConfigContext';
 import { isOllamaNotInstalledError } from '@/lib/utils';
 import { BuiltInModelInfo } from '@/lib/builtin-ai';
 import {
@@ -101,6 +102,8 @@ export function useSummaryGeneration({
     }
   }, []);
 
+  const { transcriptionDictionary } = useConfig();
+
   // Unified summary processing logic
   const processSummary = useCallback(async ({
     transcriptText,
@@ -151,6 +154,15 @@ export function useSummaryGeneration({
         transcriptTexts?.length ? transcriptTexts : [transcriptText]
       );
 
+      // Summary context = meeting notes (explicit, else the saved ones) + settings dictionary
+      const notes = customPrompt.trim()
+        ? customPrompt
+        : await invokeTauri<string>('api_get_meeting_notes', { meetingId: meeting.id }).catch(() => '');
+      const dictionary = transcriptionDictionary.length > 0
+        ? `Dictionary (canonical spellings of names, terms and acronyms): ${transcriptionDictionary.join(', ')}`
+        : '';
+      const summaryContext = [notes.trim(), dictionary].filter(Boolean).join('\n');
+
       // Process transcript and get process_id
       const result = await invokeTauri('api_process_transcript', {
         text: transcriptText,
@@ -159,7 +171,7 @@ export function useSummaryGeneration({
         meetingId: meeting.id,
         chunkSize: 40000,
         overlap: 1000,
-        customPrompt: customPrompt,
+        customPrompt: summaryContext,
         templateId: selectedTemplate,
         summaryLanguage,
       }) as any;
@@ -397,6 +409,7 @@ export function useSummaryGeneration({
     meeting.created_at,
     modelConfig,
     selectedTemplate,
+    transcriptionDictionary,
     startSummaryPolling,
     setAiSummary,
     updateMeetingTitle,

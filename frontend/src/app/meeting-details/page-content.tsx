@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { motion } from 'framer-motion';
 import { Summary, SummaryResponse } from '@/types';
 import { useSidebar } from '@/components/Sidebar/SidebarProvider';
@@ -55,6 +55,40 @@ export default function PageContent({
 
   // State
   const [customPrompt, setCustomPrompt] = useState<string>('');
+
+  // Persisted per-meeting notes (context for AI summary)
+  const pendingNotes = useRef<{ id: string; value: string } | null>(null);
+  const notesTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  const flushNotes = useCallback(() => {
+    clearTimeout(notesTimer.current);
+    const pending = pendingNotes.current;
+    pendingNotes.current = null;
+    if (pending) {
+      invoke('api_save_meeting_notes', { meetingId: pending.id, notes: pending.value })
+        .catch((e) => console.error('Failed to save meeting notes:', e));
+    }
+  }, []);
+
+  const handleNotesChange = (value: string) => {
+    setCustomPrompt(value);
+    pendingNotes.current = { id: meeting.id, value };
+    clearTimeout(notesTimer.current);
+    notesTimer.current = setTimeout(flushNotes, 500);
+  };
+
+  // Flush pending edits when switching meeting or unmounting
+  useEffect(() => flushNotes, [meeting.id, flushNotes]);
+
+  // Load saved notes for this meeting
+  useEffect(() => {
+    let cancelled = false;
+    setCustomPrompt('');
+    invoke<string>('api_get_meeting_notes', { meetingId: meeting.id })
+      .then((notes) => { if (!cancelled) setCustomPrompt(notes); })
+      .catch((e) => console.error('Failed to load meeting notes:', e));
+    return () => { cancelled = true; };
+  }, [meeting.id]);
   const [isRecording] = useState(false);
   const [summaryResponse] = useState<SummaryResponse | null>(null);
 
@@ -174,7 +208,7 @@ export default function PageContent({
         <TranscriptPanel
           transcripts={meetingData.transcripts}
           customPrompt={customPrompt}
-          onPromptChange={setCustomPrompt}
+          onPromptChange={handleNotesChange}
           onCopyTranscript={copyOperations.handleCopyTranscript}
           onOpenMeetingFolder={meetingOperations.handleOpenMeetingFolder}
           isRecording={isRecording}

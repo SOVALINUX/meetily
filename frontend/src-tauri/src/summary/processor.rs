@@ -5,7 +5,7 @@ use regex::Regex;
 use reqwest::Client;
 use std::path::PathBuf;
 use tokio_util::sync::CancellationToken;
-use tracing::{error, info};
+use tracing::{debug, error, info};
 
 // Compile regex once and reuse (significant performance improvement for repeated calls)
 static THINKING_TAG_REGEX: Lazy<Regex> = Lazy::new(|| {
@@ -146,10 +146,72 @@ fn build_combine_summary_user_prompt(combined_text: &str) -> String {
     )
 }
 
+const SPELLING_RULES: &str = r#"**SPELLING & TERMINOLOGY (applies to every word you write):**
+The transcript is automatic speech recognition (ASR) output: names, acronyms and project terms are often misspelled, split, or replaced by similar-sounding words.
+- If `<meeting_context>` is present, it is written by the meeting owner and is the source of truth for names and abbreviations. Spell every person, acronym and term EXACTLY as written there.
+- A transcript word that sounds like or is a spelling/transliteration variant of a `<meeting_context>` entry IS that entry; write the canonical spelling.
+- For other names/terms: choose ONE spelling and use it everywhere. Never write two spellings of the same person or term.
+- Do NOT expand abbreviations unless the transcript or `<meeting_context>` spells the expansion out. Never guess what an acronym stands for.
+- Never mention these corrections, the transcript quality, or `<meeting_context>` in the report. Write as if the transcript were error-free."#;
+
+/// Matches a meeting-notes alias line: `A, B = C` / `A / B -> C` / `Aliases: A → C`.
+static ALIAS_LINE_REGEX: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"^\s*(?:[A-Za-z ]{1,20}:\s*)?([^=>\u{2192}]{1,80}?)\s*(?:=|->|\u{2192})\s*([^=>\u{2192}]{1,60}?)\s*$").unwrap()
+});
+
+/// Parses alias lines from the user's meeting notes into (variant, canonical) pairs.
+fn parse_aliases(notes: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for line in notes.lines() {
+        if let Some(caps) = ALIAS_LINE_REGEX.captures(line) {
+            let canonical = caps[2].trim();
+            if canonical.is_empty() || canonical.contains('.') {
+                continue;
+            }
+            for variant in caps[1].split(|c| c == ',' || c == '/' || c == '|') {
+                let variant = variant.trim();
+                if !variant.is_empty() && !variant.eq_ignore_ascii_case(canonical) {
+                    pairs.push((variant.to_string(), canonical.to_string()));
+                }
+            }
+        }
+    }
+    pairs
+}
+
+/// Deterministically rewrites known misspellings in the transcript using alias lines from the notes.
+fn apply_notes_aliases(notes: &str, text: &str) -> String {
+    let mut out = text.to_string();
+    for (variant, canonical) in parse_aliases(notes) {
+        if let Ok(re) = Regex::new(&format!(r"(?i)\b{}\b", regex::escape(&variant))) {
+            out = re.replace_all(&out, regex::NoExpand(&canonical)).into_owned();
+        }
+    }
+    out
+}
+
+/// Notes as shown to the LLM: alias lines and their `Aliases:` header are applied already, so drop them.
+fn meeting_context_for_prompt(notes: &str) -> String {
+    notes
+        .lines()
+        .filter(|l| !ALIAS_LINE_REGEX.is_match(l) && !l.trim().eq_ignore_ascii_case("aliases:"))
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
+}
+
 fn build_final_report_system_prompt(
     section_instructions: &str,
     clean_template_markdown: &str,
+    prompt_instructions: Option<&str>,
 ) -> String {
+    let priority_block = match prompt_instructions.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => format!(
+            "\n**HIGH-PRIORITY TEMPLATE INSTRUCTIONS (must be followed; they take precedence over the section instructions below):**\n{p}\n"
+        ),
+        None => String::new(),
+    };
     format!(
         r#"You are an expert meeting summarizer. Generate a final meeting report by filling in the provided Markdown template based on the source text.
 
@@ -161,6 +223,8 @@ fn build_final_report_system_prompt(
 5. If a section has no relevant info, write "None noted in this section."
 6. Output **only** the completed Markdown report.
 7. If unsure about something, omit it.
+{priority_block}
+{SPELLING_RULES}
 
 **SECTION-SPECIFIC INSTRUCTIONS:**
 {section_instructions}
@@ -351,6 +415,11 @@ pub async fn generate_meeting_summary(
         provider, model_name
     );
 
+    // Apply user alias lines to the transcript; show only the remaining notes as meeting context
+    let normalized_text = apply_notes_aliases(custom_prompt, text);
+    let text = normalized_text.as_str();
+    let meeting_context = meeting_context_for_prompt(custom_prompt);
+
     let total_tokens = rough_token_count(text);
     info!("Transcript length: {} tokens", total_tokens);
 
@@ -480,17 +549,25 @@ pub async fn generate_meeting_summary(
         let section_instructions = template.to_section_instructions();
 
         let final_system_prompt =
-            build_final_report_system_prompt(&section_instructions, &clean_template_markdown);
+            build_final_report_system_prompt(
+                &section_instructions,
+                &clean_template_markdown,
+                template.prompt_instructions.as_deref(),
+            );
 
-        let mut final_user_prompt = format!(
-            "<transcript_chunks>\n{content_to_summarize}\n</transcript_chunks>\n"
-        );
-
-        if !custom_prompt.is_empty() {
-            final_user_prompt.push_str("\n\nUser Provided Context:\n\n<user_context>\n");
-            final_user_prompt.push_str(custom_prompt);
-            final_user_prompt.push_str("\n</user_context>");
+        let mut final_user_prompt = String::new();
+        if !meeting_context.is_empty() {
+            final_user_prompt.push_str("<meeting_context>\n");
+            final_user_prompt.push_str(&meeting_context);
+            final_user_prompt.push_str("\n</meeting_context>\n\n");
         }
+        final_user_prompt.push_str(&format!(
+            "<transcript_chunks>\n{content_to_summarize}\n</transcript_chunks>\n"
+        ));
+
+        // Full prompts are only logged at debug level (they contain meeting content)
+        debug!("Final summary SYSTEM prompt:\n{}", final_system_prompt);
+        debug!("Final summary USER prompt:\n{}", final_user_prompt);
 
         // Check cancellation before final summary generation
         if let Some(token) = cancellation_token {
@@ -710,6 +787,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn notes_aliases_rewrite_transcript_and_leave_context() {
+        let notes = "People: Evgeniy, Smitha\nNo STD\nAliases:\nEvgeny, Evgeni = Evgeniy\nSTD -> SDD";
+        let out = apply_notes_aliases(notes, "Evgeny and evgeni said STD, not STDs.");
+        assert_eq!(out, "Evgeniy and Evgeniy said SDD, not STDs.");
+        assert_eq!(meeting_context_for_prompt(notes), "People: Evgeniy, Smitha\nNo STD");
+    }
+
+    #[test]
+    fn prose_notes_are_not_treated_as_aliases() {
+        assert!(parse_aliases("Budget is fine. Cost = 5k. Done.").is_empty());
+    }
+
+    #[test]
     fn chunk_summary_prompt_forces_english_base_output() {
         let prompt = build_chunk_summary_user_prompt("会議の内容");
 
@@ -727,7 +817,7 @@ mod tests {
 
     #[test]
     fn final_report_prompt_forces_english_base_output() {
-        let prompt = build_final_report_system_prompt("Fill the section", "# <Add Title here>");
+        let prompt = build_final_report_system_prompt("Fill the section", "# <Add Title here>", None);
 
         assert!(prompt.contains(ENGLISH_BASE_SUMMARY_INSTRUCTION));
         assert!(prompt.contains("SECTION-SPECIFIC INSTRUCTIONS"));

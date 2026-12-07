@@ -12,6 +12,8 @@ interface OnboardingSummaryModelStatus {
 const SUMMARY_MODEL_SIZES_MB: Record<string, number> = {
   'qwen3.5:2b': 1221,
   'qwen3.5:4b': 2614,
+  'qwen3.5:9b': 5417,
+  'qwen3.8:27b': 15797,
   'gemma3:1b': 1019,
   'gemma3:4b': 2374,
 };

@@ -166,6 +166,39 @@ impl MeetingsRepository {
         Ok((transcripts, total.0))
     }
 
+    /// User notes (context for summary) saved for a meeting; empty if none.
+    pub async fn get_meeting_notes(
+        pool: &SqlitePool,
+        meeting_id: &str,
+    ) -> Result<String, SqlxError> {
+        let notes: Option<(Option<String>,)> =
+            sqlx::query_as("SELECT notes_markdown FROM meeting_notes WHERE meeting_id = ?")
+                .bind(meeting_id)
+                .fetch_optional(pool)
+                .await?;
+        Ok(notes.and_then(|(n,)| n).unwrap_or_default())
+    }
+
+    pub async fn save_meeting_notes(
+        pool: &SqlitePool,
+        meeting_id: &str,
+        notes: &str,
+    ) -> Result<(), SqlxError> {
+        let now = Utc::now().to_rfc3339();
+        sqlx::query(
+            "INSERT INTO meeting_notes (meeting_id, notes_markdown, created_at, updated_at)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT(meeting_id) DO UPDATE SET notes_markdown = excluded.notes_markdown, updated_at = excluded.updated_at",
+        )
+        .bind(meeting_id)
+        .bind(notes)
+        .bind(&now)
+        .bind(&now)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn update_meeting_title(
         pool: &SqlitePool,
         meeting_id: &str,

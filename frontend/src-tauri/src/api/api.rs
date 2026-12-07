@@ -838,6 +838,29 @@ pub async fn api_get_meeting<R: Runtime>(
     }
 }
 
+#[tauri::command]
+pub async fn api_get_meeting_notes<R: Runtime>(
+    _app: AppHandle<R>,
+    meeting_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    MeetingsRepository::get_meeting_notes(state.db_manager.pool(), &meeting_id)
+        .await
+        .map_err(|e| format!("Failed to load meeting notes: {}", e))
+}
+
+#[tauri::command]
+pub async fn api_save_meeting_notes<R: Runtime>(
+    _app: AppHandle<R>,
+    meeting_id: String,
+    notes: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    MeetingsRepository::save_meeting_notes(state.db_manager.pool(), &meeting_id, &notes)
+        .await
+        .map_err(|e| format!("Failed to save meeting notes: {}", e))
+}
+
 /// Get meeting metadata without transcripts (for pagination)
 #[tauri::command]
 pub async fn api_get_meeting_metadata<R: Runtime>(
