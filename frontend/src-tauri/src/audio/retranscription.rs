@@ -1111,6 +1111,7 @@ mod tests {
             "ignored-for-existing-metadata",
             5046.4,
             "recording.m4a",
+            serde_json::json!({ "provider": "whisper" }),
         )
         .unwrap();
 
@@ -1122,5 +1123,6 @@ mod tests {
         assert_eq!(metadata["summary_language"], "fr");
         assert_eq!(metadata["custom_field"], "preserve me");
         assert!(metadata.get("detected_summary_language").is_none());
+        assert_eq!(metadata["retranscription"]["provider"], "whisper");
     }
 }
