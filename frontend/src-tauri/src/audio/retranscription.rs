@@ -46,9 +46,10 @@ impl Drop for RetranscriptionGuard {
 }
 
 /// VAD redemption time in milliseconds - bridges natural pauses in speech
-/// Batch processing needs longer redemption (2000ms) than live pipeline (400ms)
-/// because the entire file is processed at once by VAD, and 400ms fragments
-/// speech at every natural sentence/topic pause (500ms-2s)
+/// Batch processing needs longer redemption (2000ms) than the live pipeline
+/// (500ms) because the entire file is processed at once by VAD with no
+/// latency requirement, and short redemption fragments speech at every
+/// natural sentence/topic pause (500ms-2s)
 const VAD_REDEMPTION_TIME_MS: u32 = 2000;
 
 /// Progress update emitted during retranscription
@@ -498,6 +499,30 @@ async fn run_retranscription<R: Runtime>(
         .await
         .map_err(|e| anyhow!("Failed to start transaction: {}", e))?;
 
+    // Prefer true channel separation (unless disabled in recording settings): re-attribute from
+    // stems.mp4 (L=mic, R=system) when present.
+    // Overrides the carried-forward live labels, which can be wrong; keeps them if stems are
+    // missing/undecodable or a segment is silent on both channels.
+    let stems_path = folder_path.join("stems.mp4");
+    let use_stems = super::recording_preferences::load_recording_preferences(&app)
+        .await
+        .map(|p| p.stems_speaker_attribution)
+        .unwrap_or(true);
+    if use_stems && stems_path.exists() {
+        match tokio::task::spawn_blocking(move || decode_audio_file(&stems_path)).await {
+            Ok(Ok(stems)) if stems.channels == 2 => {
+                for seg in &mut segments {
+                    let start = seg.audio_start_time.unwrap_or(0.0);
+                    let end = seg.audio_end_time.unwrap_or(start);
+                    if let Some(label) = super::speaker::label_from_stems(&stems.samples, stems.sample_rate, start, end) {
+                        seg.speaker = Some(label.to_string());
+                    }
+                }
+            }
+            other => warn!("Stems unusable for speaker attribution, keeping existing labels: {:?}", other.map(|r| r.map(|d| d.channels))),
+        }
+    }
+
     sqlx::query("DELETE FROM transcripts WHERE meeting_id = ?")
         .bind(&meeting_id)
         .execute(&mut *tx)
@@ -811,6 +836,7 @@ fn write_retranscription_metadata(
         let existing = std::fs::read_to_string(&metadata_path)?;
         let mut value: serde_json::Value = serde_json::from_str(&existing)?;
         if let Some(obj) = value.as_object_mut() {
+            obj.insert("duration_seconds".to_string(), serde_json::json!(duration_seconds));
             obj.insert("retranscribed_at".to_string(), serde_json::json!(now));
             obj.insert("retranscription".to_string(), transcription);
             obj.insert("status".to_string(), serde_json::json!("completed"));
@@ -1089,5 +1115,43 @@ mod tests {
         // Non-audio formats
         assert!(!AUDIO_EXTENSIONS.contains(&"txt"));
         assert!(!AUDIO_EXTENSIONS.contains(&"pdf"));
+    }
+
+    #[test]
+    fn retranscription_metadata_replaces_stale_duration_without_losing_existing_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata_path = dir.path().join("metadata.json");
+        std::fs::write(
+            &metadata_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "meeting_id": "existing-meeting",
+                "duration_seconds": 2523.2,
+                "audio_file": "recording.m4a",
+                "summary_language": "fr",
+                "detected_summary_language": "en",
+                "custom_field": "preserve me"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        write_retranscription_metadata(
+            dir.path(),
+            "ignored-for-existing-metadata",
+            5046.4,
+            "recording.m4a",
+            serde_json::json!({ "provider": "whisper" }),
+        )
+        .unwrap();
+
+        let metadata: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(metadata_path).unwrap()).unwrap();
+        assert_eq!(metadata["duration_seconds"], 5046.4);
+        assert_eq!(metadata["meeting_id"], "existing-meeting");
+        assert_eq!(metadata["audio_file"], "recording.m4a");
+        assert_eq!(metadata["summary_language"], "fr");
+        assert_eq!(metadata["custom_field"], "preserve me");
+        assert!(metadata.get("detected_summary_language").is_none());
+        assert_eq!(metadata["retranscription"]["provider"], "whisper");
     }
 }

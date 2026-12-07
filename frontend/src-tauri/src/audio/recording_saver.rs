@@ -61,7 +61,6 @@ pub struct RecordingSaver {
     meeting_name: Option<String>,
     metadata: Option<MeetingMetadata>,
     transcript_segments: Arc<Mutex<Vec<TranscriptSegment>>>,
-    chunk_receiver: Option<mpsc::UnboundedReceiver<AudioChunk>>,
     is_saving: Arc<Mutex<bool>>,
 }
 
@@ -74,7 +73,6 @@ impl RecordingSaver {
             meeting_name: None,
             metadata: None,
             transcript_segments: Arc::new(Mutex::new(Vec::new())),
-            chunk_receiver: None,
             is_saving: Arc::new(Mutex::new(false)),
         }
     }
@@ -93,8 +91,8 @@ impl RecordingSaver {
             // Write updated metadata to disk if folder exists
             if let Some(folder) = &self.meeting_folder {
                 let metadata_clone = metadata.clone();
-                if let Err(e) = self.write_metadata(folder, &metadata_clone) {
-                    warn!("Failed to update metadata with device info: {}", e);
+                if let Err(_) = self.write_metadata(folder, &metadata_clone) {
+                    warn!("Failed to update metadata with device info");
                 }
             }
         }
@@ -121,8 +119,8 @@ impl RecordingSaver {
 
         // NEW: Save incrementally to disk
         if let Some(folder) = &self.meeting_folder {
-            if let Err(e) = self.write_transcripts_json(folder) {
-                warn!("Failed to write incremental transcript update: {}", e);
+            if let Err(_) = self.write_transcripts_json(folder) {
+                warn!("Failed to write incremental transcript update");
             }
         }
     }
@@ -147,25 +145,26 @@ impl RecordingSaver {
     ///
     /// # Arguments
     /// * `auto_save` - If true, creates checkpoints and enables saving. If false, audio chunks are discarded.
-    /// Returns `(mixed_sender, stems_sender)`; stems (L=mic, R=system, interleaved) exist only with auto-save.
-    pub fn start_accumulation(&mut self, auto_save: bool) -> (mpsc::UnboundedSender<AudioChunk>, Option<mpsc::UnboundedSender<AudioChunk>>) {
+    /// `stems_receiver` carries per-channel stems (L=mic, R=system, interleaved); it is only used with auto-save.
+    pub fn start_accumulation(
+        &mut self,
+        auto_save: bool,
+        receiver: mpsc::UnboundedReceiver<AudioChunk>,
+        stems_receiver: Option<mpsc::UnboundedReceiver<AudioChunk>>,
+    ) {
         if auto_save {
             info!("Initializing incremental audio saver for recording (auto-save ENABLED)");
         } else {
             info!("Starting recording without audio saving (auto-save DISABLED - transcripts only)");
         }
 
-        // Create channel for receiving audio chunks
-        let (sender, receiver) = mpsc::unbounded_channel::<AudioChunk>();
-        self.chunk_receiver = Some(receiver);
-
         // Initialize meeting folder and incremental saver ONLY if auto_save is enabled
         if auto_save {
             if let Some(name) = self.meeting_name.clone() {
                 match self.initialize_meeting_folder(&name, true) {
                     Ok(()) => info!("Successfully initialized meeting folder with checkpoints"),
-                    Err(e) => {
-                        error!("Failed to initialize meeting folder: {}", e);
+                    Err(_) => {
+                        error!("Failed to initialize recording storage");
                         // Continue anyway - will use fallback flat structure
                     }
                 }
@@ -176,30 +175,24 @@ impl RecordingSaver {
             if let Some(name) = self.meeting_name.clone() {
                 match self.initialize_meeting_folder(&name, false) {
                     Ok(()) => info!("Successfully initialized meeting folder (transcripts only)"),
-                    Err(e) => {
-                        error!("Failed to initialize meeting folder: {}", e);
+                    Err(_) => {
+                        error!("Failed to initialize recording storage");
                     }
                 }
             }
         }
 
         // Start accumulation tasks: mixed audio (audio.mp4) and per-channel stems (stems.mp4)
-        let stems_sender = self.stems_saver.clone().map(|saver| {
-            let (tx, rx) = mpsc::unbounded_channel::<AudioChunk>();
+        if let (Some(saver), Some(rx)) = (self.stems_saver.clone(), stems_receiver) {
             Self::spawn_accumulator("stems", rx, Some(saver), self.is_saving.clone());
-            tx
-        });
-        if let Some(receiver) = self.chunk_receiver.take() {
-            let saver = if auto_save { self.incremental_saver.clone() } else { None };
-            Self::spawn_accumulator("mixed", receiver, saver, self.is_saving.clone());
         }
+        let saver = if auto_save { self.incremental_saver.clone() } else { None };
+        Self::spawn_accumulator("mixed", receiver, saver, self.is_saving.clone());
 
         // Set saving flag
         if let Ok(mut is_saving) = self.is_saving.lock() {
             *is_saving = true;
         }
-
-        (sender, stems_sender)
     }
 
     /// Drain `receiver` into `saver` until saving stops. With no saver (auto-save off) chunks are discarded.
@@ -244,7 +237,7 @@ impl RecordingSaver {
             self.stems_saver = Some(Arc::new(AsyncMutex::new(
                 IncrementalAudioSaver::with_layout(meeting_folder.clone(), 48000, "stems", 2)?,
             )));
-            info!("✅ Incremental audio saver initialized for meeting: {}", meeting_name);
+            info!("Incremental audio saver initialized");
         } else {
             info!("⚠️  Skipped incremental audio saver (auto-save disabled)");
         }
@@ -323,21 +316,20 @@ impl RecordingSaver {
         // Write to temp file with error handling
         std::fs::write(&temp_path, &json_string)
             .map_err(|e| {
-                error!("Failed to write transcript temp file to {}: {}", temp_path.display(), e);
+                error!("Failed to write transcript temp file");
                 anyhow::anyhow!("Failed to write temp file: {}", e)
             })?;
 
         // Verify temp file was written correctly
         if !temp_path.exists() {
-            error!("Temp transcript file does not exist after write: {}", temp_path.display());
+            error!("Temp transcript file does not exist after write");
             return Err(anyhow::anyhow!("Temp file verification failed"));
         }
 
         // Atomic rename
         std::fs::rename(&temp_path, &transcript_path)
             .map_err(|e| {
-                error!("Failed to rename transcript file from {} to {}: {}",
-                       temp_path.display(), transcript_path.display(), e);
+                error!("Failed to replace transcript file");
                 anyhow::anyhow!("Failed to rename transcript file: {}", e)
             })?;
 
@@ -392,11 +384,11 @@ impl RecordingSaver {
             let mut saver = saver_arc.lock().await;
             match saver.finalize().await {
                 Ok(path) => {
-                    info!("✅ Successfully finalized audio: {}", path.display());
+                    info!("Successfully finalized audio");
                     path
                 }
                 Err(e) => {
-                    error!("❌ Failed to finalize incremental saver: {}", e);
+                    error!("Failed to finalize incremental saver");
                     return Err(format!("Failed to finalize audio: {}", e));
                 }
             }
@@ -416,17 +408,17 @@ impl RecordingSaver {
         // Save final transcripts.json with validation
         if let Some(folder) = &self.meeting_folder {
             if let Err(e) = self.write_transcripts_json(folder) {
-                error!("❌ Failed to write final transcripts: {}", e);
+                error!("Failed to write final transcripts");
                 return Err(format!("Failed to save transcripts: {}", e));
             }
 
             // Verify transcripts were written correctly
             let transcript_path = folder.join("transcripts.json");
             if !transcript_path.exists() {
-                error!("❌ Transcript file was not created at: {}", transcript_path.display());
+                error!("Transcript file was not created");
                 return Err("Transcript file verification failed".to_string());
             }
-            info!("✅ Transcripts saved and verified at: {}", transcript_path.display());
+            info!("Transcripts saved and verified");
         }
 
         // Update metadata to completed status with actual recording duration
@@ -445,7 +437,7 @@ impl RecordingSaver {
             });
 
             if let Err(e) = self.write_metadata(folder, &metadata) {
-                error!("❌ Failed to update metadata to completed: {}", e);
+                error!("Failed to update metadata to completed");
                 return Err(format!("Failed to update metadata: {}", e));
             }
 
