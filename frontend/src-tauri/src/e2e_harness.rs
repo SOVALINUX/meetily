@@ -14,6 +14,9 @@
 //! Progress is written to `<out_dir>/status.json`; a marker file
 //! `<out_dir>/recording-started` lets the shell harness start audio playback.
 //!
+//! With `retranscribe` set, the hook instead imports an existing audio file into a throw-away meeting
+//! and runs the app's real retranscription (the "Enhance" button path), writing the same result.json.
+//!
 //! Plan file (JSON):
 //! { "out_dir": "...", "meeting_name": "E2E", "record_seconds": 14,
 //!   "mic_device": "BlackHole 2ch (input)" | "@default-input" | null,
@@ -40,6 +43,17 @@ struct Plan {
     whisper_model: String,
     #[serde(default = "default_lang")]
     language: String,
+    retranscribe: Option<Retranscribe>,
+}
+
+/// Re-run the Enhance path on `audio` with the same inputs the dialog sends.
+#[derive(Debug, Deserialize)]
+struct Retranscribe {
+    audio: PathBuf,
+    /// Dialog language value: "ru", "ru,en", "auto", "auto-translate"
+    language: String,
+    /// Global transcription prompt (as set from Settings), if any
+    prompt: Option<String>,
 }
 fn default_name() -> String { "E2E Meeting".into() }
 fn default_secs() -> u64 { 14 }
@@ -105,6 +119,9 @@ async fn run(app: &AppHandle, plan: &Plan) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     crate::whisper_engine::commands::whisper_init().await.map_err(|e| e.to_string())?;
     crate::set_language_preference(plan.language.clone()).await?;
+    if let Some(rt) = &plan.retranscribe {
+        return run_retranscribe(app, plan, rt, &pool).await;
+    }
 
     // 2. Start recording.
     let mic = resolve_device(&plan.mic_device)?;
@@ -161,6 +178,41 @@ async fn run(app: &AppHandle, plan: &Plan) -> Result<(), String> {
         "meeting_id": meeting_id, "folder": folder, "segments": segs.len(),
         "transcript": text.join(" "),
         "db_path": app.path().app_data_dir().map(|d| d.join("meeting_minutes.sqlite")).ok(),
+    });
+    std::fs::write(plan.out_dir.join("result.json"), result.to_string()).map_err(|e| e.to_string())?;
+    status(plan, "done", json!({}));
+    Ok(())
+}
+
+async fn run_retranscribe(app: &AppHandle, plan: &Plan, rt: &Retranscribe, pool: &sqlx::SqlitePool) -> Result<(), String> {
+    use crate::database::repositories::transcript::TranscriptsRepository;
+    status(plan, "retranscribing", json!({ "language": rt.language }));
+    crate::set_transcription_prompt(rt.prompt.clone()).await?;
+
+    // Throw-away meeting folder holding a symlink to the source audio (source is never modified).
+    let folder = plan.out_dir.join("meeting");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let ext = rt.audio.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+    std::os::unix::fs::symlink(&rt.audio, folder.join(format!("audio.{ext}"))).map_err(|e| e.to_string())?;
+    let folder_s = folder.to_string_lossy().to_string();
+    let meeting_id = TranscriptsRepository::save_transcript(pool, &plan.meeting_name, &[], Some(folder_s.clone()))
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let res = crate::audio::retranscription::start_retranscription(
+        app.clone(), meeting_id.clone(), folder_s.clone(),
+        Some(rt.language.clone()), Some(plan.whisper_model.clone()), Some("whisper".into()),
+    ).await.map_err(|e| e.to_string())?;
+
+    let tjson: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(folder.join("transcripts.json")).map_err(|e| e.to_string())?,
+    ).map_err(|e| e.to_string())?;
+    let segs = tjson["segments"].as_array().cloned().unwrap_or_default();
+    let texts: Vec<&str> = segs.iter().filter_map(|s| s["text"].as_str()).collect();
+    let cyrillic = texts.iter().filter(|t| t.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c))).count();
+    let result = json!({
+        "meeting_id": meeting_id, "folder": folder_s, "segments": res.segments_count,
+        "cyrillic_segments": cyrillic, "transcript": texts.join("\n"),
     });
     std::fs::write(plan.out_dir.join("result.json"), result.to_string()).map_err(|e| e.to_string())?;
     status(plan, "done", json!({}));

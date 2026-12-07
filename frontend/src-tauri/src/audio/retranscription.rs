@@ -379,6 +379,11 @@ async fn run_retranscription<R: Runtime>(
         } else {
             let engine = whisper_engine.as_ref().unwrap();
             let prompt = crate::get_transcription_prompt_internal();
+            info!(
+                "Segment {}/{}: start={:.1}s len={:.1}s samples={} sum_abs={:.3} lang={:?} prompt={:?}",
+                i + 1, processable_count, segment.start_timestamp_ms / 1000.0, segment_duration_sec,
+                segment.samples.len(), segment.samples.iter().map(|x| x.abs()).sum::<f32>(), language, prompt
+            );
             let (text, conf, _) = engine
                 .transcribe_audio_with_confidence(segment.samples.clone(), language.clone(), prompt)
                 .await
@@ -389,7 +394,7 @@ async fn run_retranscription<R: Runtime>(
         // Skip empty transcripts
         let trimmed = text.trim();
         if !trimmed.is_empty() {
-            debug!(
+            info!(
                 "Segment {}/{}: {:.1}s, conf={:.2}, text='{}'",
                 i + 1, processable_count, segment_duration_sec, conf,
                 if trimmed.len() > 80 { let mut end = 80; while !trimmed.is_char_boundary(end) { end -= 1; } &trimmed[..end] } else { trimmed }
@@ -462,6 +467,30 @@ async fn run_retranscription<R: Runtime>(
             if best_overlap > 0.0 {
                 seg.speaker = best_speaker;
             }
+        }
+    }
+
+    // Prefer true channel separation (unless disabled in recording settings): re-attribute from
+    // stems.mp4 (L=mic, R=system) when present.
+    // Overrides the carried-forward live labels, which can be wrong; keeps them if stems are
+    // missing/undecodable or a segment is silent on both channels.
+    let stems_path = folder_path.join("stems.mp4");
+    let use_stems = super::recording_preferences::load_recording_preferences(&app)
+        .await
+        .map(|p| p.stems_speaker_attribution)
+        .unwrap_or(true);
+    if use_stems && stems_path.exists() {
+        match tokio::task::spawn_blocking(move || decode_audio_file(&stems_path)).await {
+            Ok(Ok(stems)) if stems.channels == 2 => {
+                for seg in &mut segments {
+                    let start = seg.audio_start_time.unwrap_or(0.0);
+                    let end = seg.audio_end_time.unwrap_or(start);
+                    if let Some(label) = super::speaker::label_from_stems(&stems.samples, stems.sample_rate, start, end) {
+                        seg.speaker = Some(label.to_string());
+                    }
+                }
+            }
+            other => warn!("Stems unusable for speaker attribution, keeping existing labels: {:?}", other.map(|r| r.map(|d| d.channels))),
         }
     }
 
