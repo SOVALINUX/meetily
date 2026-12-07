@@ -378,6 +378,11 @@ async fn run_retranscription<R: Runtime>(
         } else {
             let engine = whisper_engine.as_ref().unwrap();
             let prompt = crate::get_transcription_prompt_internal();
+            info!(
+                "Segment {}/{}: start={:.1}s len={:.1}s samples={} sum_abs={:.3} lang={:?} prompt={:?}",
+                i + 1, processable_count, segment.start_timestamp_ms / 1000.0, segment_duration_sec,
+                segment.samples.len(), segment.samples.iter().map(|x| x.abs()).sum::<f32>(), language, prompt
+            );
             let (text, conf, _) = engine
                 .transcribe_audio_with_confidence(segment.samples.clone(), language.clone(), prompt)
                 .await
@@ -388,7 +393,7 @@ async fn run_retranscription<R: Runtime>(
         // Skip empty transcripts
         let trimmed = text.trim();
         if !trimmed.is_empty() {
-            debug!(
+            info!(
                 "Segment {}/{}: {:.1}s, conf={:.2}, text='{}'",
                 i + 1, processable_count, segment_duration_sec, conf,
                 if trimmed.len() > 80 { let mut end = 80; while !trimmed.is_char_boundary(end) { end -= 1; } &trimmed[..end] } else { trimmed }
@@ -464,11 +469,6 @@ async fn run_retranscription<R: Runtime>(
         }
     }
 
-    // Wrap delete+insert+update in a transaction to prevent data loss
-    let mut tx = sqlx::Connection::begin(&mut *conn)
-        .await
-        .map_err(|e| anyhow!("Failed to start transaction: {}", e))?;
-
     // Prefer true channel separation (unless disabled in recording settings): re-attribute from
     // stems.mp4 (L=mic, R=system) when present.
     // Overrides the carried-forward live labels, which can be wrong; keeps them if stems are
@@ -492,6 +492,11 @@ async fn run_retranscription<R: Runtime>(
             other => warn!("Stems unusable for speaker attribution, keeping existing labels: {:?}", other.map(|r| r.map(|d| d.channels))),
         }
     }
+
+    // Wrap delete+insert+update in a transaction to prevent data loss
+    let mut tx = sqlx::Connection::begin(&mut *conn)
+        .await
+        .map_err(|e| anyhow!("Failed to start transaction: {}", e))?;
 
     sqlx::query("DELETE FROM transcripts WHERE meeting_id = ?")
         .bind(&meeting_id)

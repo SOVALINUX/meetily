@@ -464,8 +464,9 @@ pub fn run() {
 
     let mut builder = tauri::Builder::default();
 
+    // E2E runs must coexist with a running dev/prod instance
     #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
-    {
+    if std::env::var_os("MEETILY_E2E_PLAN").is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             log_info!(
                 "Second app instance requested with args: {:?}, cwd: {:?}",
