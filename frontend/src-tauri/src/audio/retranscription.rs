@@ -469,6 +469,30 @@ async fn run_retranscription<R: Runtime>(
         .await
         .map_err(|e| anyhow!("Failed to start transaction: {}", e))?;
 
+    // Prefer true channel separation (unless disabled in recording settings): re-attribute from
+    // stems.mp4 (L=mic, R=system) when present.
+    // Overrides the carried-forward live labels, which can be wrong; keeps them if stems are
+    // missing/undecodable or a segment is silent on both channels.
+    let stems_path = folder_path.join("stems.mp4");
+    let use_stems = super::recording_preferences::load_recording_preferences(&app)
+        .await
+        .map(|p| p.stems_speaker_attribution)
+        .unwrap_or(true);
+    if use_stems && stems_path.exists() {
+        match tokio::task::spawn_blocking(move || decode_audio_file(&stems_path)).await {
+            Ok(Ok(stems)) if stems.channels == 2 => {
+                for seg in &mut segments {
+                    let start = seg.audio_start_time.unwrap_or(0.0);
+                    let end = seg.audio_end_time.unwrap_or(start);
+                    if let Some(label) = super::speaker::label_from_stems(&stems.samples, stems.sample_rate, start, end) {
+                        seg.speaker = Some(label.to_string());
+                    }
+                }
+            }
+            other => warn!("Stems unusable for speaker attribution, keeping existing labels: {:?}", other.map(|r| r.map(|d| d.channels))),
+        }
+    }
+
     sqlx::query("DELETE FROM transcripts WHERE meeting_id = ?")
         .bind(&meeting_id)
         .execute(&mut *tx)
