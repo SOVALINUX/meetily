@@ -13,6 +13,7 @@ export interface RecordingPreferences {
   file_format: string;
   preferred_mic_device: string | null;
   preferred_system_device: string | null;
+  stems_speaker_attribution: boolean;
 }
 
 interface RecordingSettingsProps {
@@ -26,7 +27,8 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     auto_save: true,
     file_format: 'mp4',
     preferred_mic_device: null,
-    preferred_system_device: null
+    preferred_system_device: null,
+    stems_speaker_attribution: true
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -96,6 +98,12 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
     await Analytics.track('auto_save_recording_toggled', {
       enabled: enabled.toString()
     });
+  };
+
+  const handleStemsAttributionToggle = async (enabled: boolean) => {
+    const newPreferences = { ...preferences, stems_speaker_attribution: enabled };
+    setPreferences(newPreferences);
+    await savePreferences(newPreferences);
   };
 
   const handleDeviceChange = async (devices: SelectedDevices) => {
@@ -191,6 +199,21 @@ export function RecordingSettings({ onSave }: RecordingSettingsProps) {
         <Switch
           checked={preferences.auto_save}
           onCheckedChange={handleAutoSaveToggle}
+          disabled={saving}
+        />
+      </div>
+
+      {/* Stems speaker attribution */}
+      <div className="flex items-center justify-between p-4 border rounded-lg">
+        <div className="flex-1">
+          <div className="font-medium">Speaker Attribution From Stems</div>
+          <div className="text-sm text-gray-600">
+            Re-transcription labels You/Them from the separate microphone and system tracks. Turn off to keep the labels from the live recording.
+          </div>
+        </div>
+        <Switch
+          checked={preferences.stems_speaker_attribution}
+          onCheckedChange={handleStemsAttributionToggle}
           disabled={saving}
         />
       </div>

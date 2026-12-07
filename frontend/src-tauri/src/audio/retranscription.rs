@@ -469,6 +469,30 @@ async fn run_retranscription<R: Runtime>(
         .await
         .map_err(|e| anyhow!("Failed to start transaction: {}", e))?;
 
+    // Prefer true channel separation (unless disabled in recording settings): re-attribute from
+    // stems.mp4 (L=mic, R=system) when present.
+    // Overrides the carried-forward live labels, which can be wrong; keeps them if stems are
+    // missing/undecodable or a segment is silent on both channels.
+    let stems_path = folder_path.join("stems.mp4");
+    let use_stems = super::recording_preferences::load_recording_preferences(&app)
+        .await
+        .map(|p| p.stems_speaker_attribution)
+        .unwrap_or(true);
+    if use_stems && stems_path.exists() {
+        match tokio::task::spawn_blocking(move || decode_audio_file(&stems_path)).await {
+            Ok(Ok(stems)) if stems.channels == 2 => {
+                for seg in &mut segments {
+                    let start = seg.audio_start_time.unwrap_or(0.0);
+                    let end = seg.audio_end_time.unwrap_or(start);
+                    if let Some(label) = super::speaker::label_from_stems(&stems.samples, stems.sample_rate, start, end) {
+                        seg.speaker = Some(label.to_string());
+                    }
+                }
+            }
+            other => warn!("Stems unusable for speaker attribution, keeping existing labels: {:?}", other.map(|r| r.map(|d| d.channels))),
+        }
+    }
+
     sqlx::query("DELETE FROM transcripts WHERE meeting_id = ?")
         .bind(&meeting_id)
         .execute(&mut *tx)
@@ -521,6 +545,11 @@ async fn run_retranscription<R: Runtime>(
         &meeting_id,
         duration_seconds,
         &audio_filename,
+        serde_json::json!({
+            "provider": if use_parakeet { "parakeet" } else { "whisper" },
+            "model": model,
+            "language": language,
+        }),
     ) {
         warn!("Failed to update metadata.json: {}", e);
     }
@@ -763,10 +792,14 @@ fn write_retranscription_metadata(
     meeting_id: &str,
     duration_seconds: f64,
     audio_filename: &str,
+    transcription: serde_json::Value,
 ) -> Result<()> {
     let metadata_path = folder.join("metadata.json");
     let temp_path = folder.join(".metadata.json.tmp");
     let now = chrono::Utc::now().to_rfc3339();
+    // Same timestamp inside the block; top-level `retranscribed_at` is kept for backward compatibility
+    let mut transcription = transcription;
+    transcription["retranscribed_at"] = serde_json::json!(now);
 
     // Try to read existing metadata and update it
     let json = if metadata_path.exists() {
@@ -774,6 +807,7 @@ fn write_retranscription_metadata(
         let mut value: serde_json::Value = serde_json::from_str(&existing)?;
         if let Some(obj) = value.as_object_mut() {
             obj.insert("retranscribed_at".to_string(), serde_json::json!(now));
+            obj.insert("retranscription".to_string(), transcription);
             obj.insert("status".to_string(), serde_json::json!("completed"));
             obj.insert("transcript_file".to_string(), serde_json::json!("transcripts.json"));
             obj.remove("detected_summary_language");
@@ -786,6 +820,7 @@ fn write_retranscription_metadata(
             "created_at": now,
             "completed_at": now,
             "retranscribed_at": now,
+            "retranscription": transcription,
             "duration_seconds": duration_seconds,
             "audio_file": audio_filename,
             "transcript_file": "transcripts.json",
