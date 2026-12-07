@@ -51,12 +51,15 @@ pub async fn start_system_audio_monitoring_internal(
     let callback = new_system_audio_callback(move |event| {
         match event {
             SystemAudioEvent::SystemAudioStarted(apps) => {
-                log::info!("system_audio: audio started by apps: {:?}", apps);
+                log::info!("System audio started; app_count={}", apps.len());
+                #[cfg(debug_assertions)]
+                log::debug!("System audio processes: {:?}", apps);
                 let _ = app_handle.emit("system-audio-started", apps);
             }
             SystemAudioEvent::SystemAudioStopped => {
                 log::info!("system_audio: audio stopped");
                 let _ = app_handle.emit("system-audio-stopped", ());
+                log::info!("System audio stopped");
             }
         }
     });
