@@ -40,6 +40,7 @@ interface TemplateFullDetails {
   name: string;
   description: string;
   sections: TemplateSectionFull[];
+  prompt_instructions?: string;
 }
 
 const FORMAT_OPTIONS = ['paragraph', 'list', 'string'] as const;
@@ -216,6 +217,7 @@ export function TemplateManagementSettings() {
           name: editingTemplate.name,
           description: editingTemplate.description,
           sections: editingTemplate.sections,
+          prompt_instructions: editingTemplate.prompt_instructions?.trim() || undefined,
         },
         null,
         2
@@ -281,6 +283,7 @@ export function TemplateManagementSettings() {
       const exportData = {
         name: full.name,
         description: full.description,
+        prompt_instructions: full.prompt_instructions || undefined,
         sections: full.sections,
       };
       const json = JSON.stringify(exportData, null, 2);
@@ -328,6 +331,7 @@ export function TemplateManagementSettings() {
           id: suggestedId,
           name: parsed.name || '',
           description: parsed.description || '',
+          prompt_instructions: parsed.prompt_instructions || '',
           sections: (parsed.sections as any[]).map((s) => ({
             title: s.title || '',
             instruction: s.instruction || '',
@@ -503,6 +507,19 @@ export function TemplateManagementSettings() {
                     setEditingTemplate({ ...editingTemplate, description: e.target.value })
                   }
                   className="mt-1 w-full text-sm border border-gray-200 rounded-md px-3 py-2 focus:outline-none focus:ring-1 focus:ring-blue-400"
+                />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+                  Prompt instructions (high priority)
+                </label>
+                <textarea
+                  value={editingTemplate.prompt_instructions ?? ''}
+                  onChange={(e) =>
+                    setEditingTemplate({ ...editingTemplate, prompt_instructions: e.target.value })
+                  }
+                  placeholder="Extra instructions added to the summary system prompt, e.g. tone, language, things to always include"
+                  className="mt-1 w-full text-sm border border-gray-200 rounded-md px-3 py-2 min-h-[80px] resize-y focus:outline-none focus:ring-1 focus:ring-blue-400"
                 />
               </div>
               <div>

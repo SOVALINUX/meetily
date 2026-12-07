@@ -123,9 +123,10 @@ fn build_summary_cache_source(
 
 fn template_cache_fingerprint(template: &Template) -> String {
     let rendered_template = format!(
-        "{}\n---SECTION-INSTRUCTIONS---\n{}",
+        "{}\n---SECTION-INSTRUCTIONS---\n{}\n---PROMPT-INSTRUCTIONS---\n{}",
         template.to_markdown_structure(),
-        template.to_section_instructions()
+        template.to_section_instructions(),
+        template.prompt_instructions.as_deref().unwrap_or("")
     );
     stable_text_fingerprint(&rendered_template)
 }
@@ -731,6 +732,7 @@ mod tests {
                 item_format: None,
                 example_item_format: None,
             }],
+            prompt_instructions: None,
         }
     }
 

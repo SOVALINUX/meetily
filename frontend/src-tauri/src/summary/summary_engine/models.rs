@@ -189,6 +189,32 @@ pub fn get_available_models() -> Vec<ModelDef> {
             sampling: SamplingParams::qwen35_summary(vec!["<|im_end|>".to_string()]),
             description: "High-quality Qwen 3.5 model for built-in summaries. Best local Qwen option in the current lineup.".to_string(),
         },
+        // Qwen 3.5 9B - Higher quality tier
+        ModelDef {
+            name: "qwen3.5:9b".to_string(),
+            display_name: "Qwen 3.5 9B (Higher Quality)".to_string(),
+            gguf_file: "Qwen3.5-9B-Q4_K_M.gguf".to_string(),
+            template: "qwen3.5_nonthinking".to_string(),
+            download_url: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf".to_string(),
+            size_mb: 5417,
+            context_size: 32768,
+            layer_count: 32,
+            sampling: SamplingParams::qwen35_summary(vec!["<|im_end|>".to_string()]),
+            description: "Stronger instruction following and long-context handling than the 4B. Needs ~8GB free RAM.".to_string(),
+        },
+        // Qwen 3.8 27B - Highest quality tier
+        ModelDef {
+            name: "qwen3.8:27b".to_string(),
+            display_name: "Qwen 3.8 27B (Best Quality)".to_string(),
+            gguf_file: "Qwen3.8-27B-UD-Q4_K_M.gguf".to_string(),
+            template: "qwen3.5_nonthinking".to_string(),
+            download_url: "https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/resolve/main/Qwen3.8-27B-UD-Q4_K_M.gguf".to_string(),
+            size_mb: 15797,
+            context_size: 32768,
+            layer_count: 64,
+            sampling: SamplingParams::qwen35_summary(vec!["<|im_end|>".to_string()]),
+            description: "Best summary quality. Large download; needs ~20GB free RAM or unified memory.".to_string(),
+        },
         // Gemma 3 4B - Legacy alternative retained for users who prefer Gemma output.
         ModelDef {
             name: "gemma3:4b".to_string(),
@@ -358,6 +384,22 @@ mod tests {
         assert_eq!(qwen_4b.context_size, 32768);
         assert_eq!(qwen_4b.layer_count, 32);
         assert_eq!(qwen_4b.sampling, SamplingParams::qwen35_summary(vec!["<|im_end|>".to_string()]));
+    }
+
+    #[test]
+    fn large_qwen_models_are_registered_with_qwen_template_and_sampling() {
+        for (name, file, size_mb, layers) in [
+            ("qwen3.5:9b", "Qwen3.5-9B-Q4_K_M.gguf", 5417, 32),
+            ("qwen3.8:27b", "Qwen3.8-27B-UD-Q4_K_M.gguf", 15797, 64),
+        ] {
+            let m = get_model_by_name(name).expect("model should exist");
+            assert_eq!(m.gguf_file, file);
+            assert!(m.download_url.ends_with(file));
+            assert_eq!(m.template, "qwen3.5_nonthinking");
+            assert_eq!(m.size_mb, size_mb);
+            assert_eq!(m.layer_count, layers);
+            assert_eq!(m.sampling, SamplingParams::qwen35_summary(vec!["<|im_end|>".to_string()]));
+        }
     }
 
     #[test]

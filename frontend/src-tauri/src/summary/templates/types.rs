@@ -32,6 +32,10 @@ pub struct Template {
 
     /// List of sections in the template
     pub sections: Vec<TemplateSection>,
+
+    /// High-priority extra instructions injected into the summary system prompt
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_instructions: Option<String>,
 }
 
 impl Template {
@@ -127,6 +131,7 @@ mod tests {
                     example_item_format: None,
                 },
             ],
+            prompt_instructions: None,
         };
 
         assert!(template.validate().is_ok());
@@ -138,6 +143,7 @@ mod tests {
             name: "".to_string(),
             description: "A test template".to_string(),
             sections: vec![],
+            prompt_instructions: None,
         };
 
         assert!(template.validate().is_err());
@@ -157,6 +163,7 @@ mod tests {
                     example_item_format: None,
                 },
             ],
+            prompt_instructions: None,
         };
 
         assert!(template.validate().is_err());
