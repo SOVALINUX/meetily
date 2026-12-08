@@ -122,6 +122,8 @@ export function TemplateManagementSettings() {
   const [isNewTemplate, setIsNewTemplate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [initialSnapshot, setInitialSnapshot] = useState('');
+  const [discardConfirm, setDiscardConfirm] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState<{ id: string; name: string } | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
@@ -142,12 +144,28 @@ export function TemplateManagementSettings() {
     fetchTemplates();
   }, [fetchTemplates]);
 
+  const openDialog = (template: TemplateFullDetails, isNew: boolean) => {
+    setEditingTemplate(template);
+    setInitialSnapshot(JSON.stringify(template));
+    setIsNewTemplate(isNew);
+    setDialogOpen(true);
+  };
+
+  const isDirty = editingTemplate !== null && JSON.stringify(editingTemplate) !== initialSnapshot;
+
+  // Close the editor, asking first if there are unsaved changes
+  const requestClose = () => {
+    if (isDirty && !saving) {
+      setDiscardConfirm(true);
+    } else {
+      setDialogOpen(false);
+    }
+  };
+
   const openEditor = async (templateId: string) => {
     try {
       const full = await invoke<TemplateFullDetails>('api_get_template_full', { templateId });
-      setEditingTemplate(full);
-      setIsNewTemplate(false);
-      setDialogOpen(true);
+      openDialog(full, false);
     } catch (err) {
       console.error('Failed to load template details:', err);
       toast.error('Failed to open template editor');
@@ -155,9 +173,7 @@ export function TemplateManagementSettings() {
   };
 
   const openNewTemplate = () => {
-    setEditingTemplate({ ...EMPTY_TEMPLATE, sections: [{ ...EMPTY_SECTION }] });
-    setIsNewTemplate(true);
-    setDialogOpen(true);
+    openDialog({ ...EMPTY_TEMPLATE, sections: [{ ...EMPTY_SECTION }] }, true);
   };
 
   const handleSectionChange = (index: number, updated: TemplateSectionFull) => {
@@ -345,9 +361,7 @@ export function TemplateManagementSettings() {
           draft.sections = [{ ...EMPTY_SECTION }];
         }
 
-        setEditingTemplate(draft);
-        setIsNewTemplate(true);
-        setDialogOpen(true);
+        openDialog(draft, true);
         toast.info('Template imported — review and save', {
           description: 'The template has been loaded into the editor. Adjust the ID if needed.',
         });
@@ -457,8 +471,8 @@ export function TemplateManagementSettings() {
         </div>
       )}
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+      <Dialog open={dialogOpen} onOpenChange={(open) => { if (open) setDialogOpen(true); else requestClose(); }}>
+        <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col overflow-hidden">
           <DialogHeader>
             <DialogTitle>
               {isNewTemplate ? 'New Template' : `Edit Template: ${editingTemplate?.name}`}
@@ -466,7 +480,7 @@ export function TemplateManagementSettings() {
           </DialogHeader>
 
           {editingTemplate && (
-            <div className="space-y-4 py-2">
+            <div className="space-y-4 py-2 flex-1 min-h-0 overflow-y-auto pr-1">
               {isNewTemplate && (
                 <div>
                   <label className="text-xs font-medium text-gray-500 uppercase tracking-wide">
@@ -553,7 +567,7 @@ export function TemplateManagementSettings() {
           <DialogFooter>
             <Button
               variant="outline"
-              onClick={() => setDialogOpen(false)}
+              onClick={requestClose}
               disabled={saving}
             >
               Cancel
@@ -566,6 +580,29 @@ export function TemplateManagementSettings() {
       </Dialog>
 
       {/* Delete confirmation dialog */}
+      <Dialog open={discardConfirm} onOpenChange={setDiscardConfirm}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Discard unsaved changes?</DialogTitle>
+          </DialogHeader>
+          <p className="text-sm text-gray-600">Your edits to this template have not been saved.</p>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => setDiscardConfirm(false)}>
+              Keep editing
+            </Button>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                setDiscardConfirm(false);
+                setDialogOpen(false);
+              }}
+            >
+              Discard
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       <Dialog open={!!deleteConfirm} onOpenChange={(open) => { if (!open) setDeleteConfirm(null); }}>
         <DialogContent className="max-w-sm">
           <DialogHeader>
