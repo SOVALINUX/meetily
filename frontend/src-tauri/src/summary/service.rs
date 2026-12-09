@@ -3,7 +3,9 @@ use crate::database::repositories::{
 };
 use crate::summary::llm_client::LLMProvider;
 use crate::summary::language_detection::detect_summary_language;
-use crate::summary::metadata::read_detected_summary_language_from_metadata;
+use crate::summary::metadata::{
+    read_detected_summary_language_from_metadata, write_summary_info_to_metadata,
+};
 use crate::summary::processor::{
     clean_llm_markdown_detailed, extract_meeting_name_from_markdown, generate_meeting_summary,
     language_name_from_code, require_visible_markdown,
@@ -15,7 +17,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
@@ -267,30 +269,29 @@ impl SummaryService {
         }
     }
 
+    async fn meeting_folder(pool: &SqlitePool, meeting_id: &str) -> Option<PathBuf> {
+        match MeetingsRepository::get_meeting_metadata(pool, meeting_id).await {
+            Ok(Some(meeting)) => meeting
+                .folder_path
+                .filter(|p| !p.trim().is_empty())
+                .map(PathBuf::from),
+            Ok(None) => {
+                warn!("Meeting not found while resolving its folder: {}", meeting_id);
+                None
+            }
+            Err(e) => {
+                warn!("Failed to resolve meeting folder (meeting_id={}): {}", meeting_id, e);
+                None
+            }
+        }
+    }
+
     async fn read_detected_summary_language(
         pool: &SqlitePool,
         meeting_id: &str,
     ) -> Option<String> {
-        let meeting = match MeetingsRepository::get_meeting_metadata(pool, meeting_id).await {
-            Ok(Some(meeting)) => meeting,
-            Ok(None) => {
-                warn!("Meeting not found while reading detected summary language: {}", meeting_id);
-                return None;
-            }
-            Err(e) => {
-                warn!(
-                    "Failed to read meeting metadata for detected summary language (meeting_id={}): {}",
-                    meeting_id, e
-                );
-                return None;
-            }
-        };
-
-        let Some(folder_path) = meeting.folder_path.filter(|p| !p.trim().is_empty()) else {
-            return None;
-        };
-
-        match read_detected_summary_language_from_metadata(Path::new(&folder_path)) {
+        let folder = Self::meeting_folder(pool, meeting_id).await?;
+        match read_detected_summary_language_from_metadata(&folder) {
             Ok(language) => language,
             Err(e) => {
                 warn!(
@@ -616,6 +617,22 @@ impl SummaryService {
                                     .await
                             {
                                 error!("Failed to update meeting name for {}: {}", meeting_id, error);
+                            }
+                        }
+                        if let Some(folder) = Self::meeting_folder(&pool, &meeting_id).await {
+                            // Output is English unless a non-English target was requested.
+                            let language = match summary_language.as_deref() {
+                                Some(code) if language_name_from_code(code).is_some_and(|n| n != "English") => code,
+                                _ => "en",
+                            };
+                            if let Err(error) = write_summary_info_to_metadata(
+                                &folder,
+                                &template.name,
+                                language,
+                                &model_provider,
+                                &model_name,
+                            ) {
+                                warn!("Failed to write summary info to metadata.json for {}: {}", meeting_id, error);
                             }
                         }
                         info!("Summary saved successfully for meeting_id: {}", meeting_id);
