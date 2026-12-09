@@ -24,6 +24,22 @@ use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 use log::{error, info, warn};
 
+/// Built-in AI runs a single local model at a time: summaries queue here, one whole job at a time,
+/// so queued jobs never interleave (and never reload the model) mid-summary.
+static BUILTIN_AI_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// Waits for the lock, or gives up (None) if the job is cancelled while queued.
+async fn acquire_slot<'a>(
+    lock: &'a tokio::sync::Mutex<()>,
+    cancellation_token: &CancellationToken,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    tokio::select! {
+        guard = lock.lock() => Some(guard),
+        _ = cancellation_token.cancelled() => None,
+    }
+}
+
 static METADATA_CACHE: LazyLock<ModelMetadataCache> =
     LazyLock::new(|| ModelMetadataCache::new(Duration::from_secs(300)));
 
@@ -347,7 +363,6 @@ impl SummaryService {
         template_id: String,
         summary_language: Option<String>,
     ) {
-        let start_time = Instant::now();
         info!(
             "Starting background processing for meeting_id: {}",
             meeting_id
@@ -549,6 +564,17 @@ impl SummaryService {
             }),
         };
 
+        // A queued job that gets cancelled proceeds without the guard and exits at its first
+        // cancellation check inside generate_meeting_summary.
+        let builtin_guard = if provider == LLMProvider::BuiltInAI {
+            info!("Built-in AI: waiting for generation slot (meeting_id={})", meeting_id);
+            acquire_slot(&BUILTIN_AI_LOCK, &cancellation_token).await
+        } else {
+            None
+        };
+        // Measure generation time, not queue time.
+        let start_time = Instant::now();
+
         let client = reqwest::Client::new();
         let result = generate_meeting_summary(
             &client,
@@ -573,6 +599,7 @@ impl SummaryService {
         )
         .await;
 
+        drop(builtin_guard);
         let duration = start_time.elapsed().as_secs_f64();
 
         match result {
@@ -712,6 +739,25 @@ impl SummaryService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slot_is_exclusive_and_cancellable_while_queued() {
+        let lock = tokio::sync::Mutex::new(());
+        let first = acquire_slot(&lock, &CancellationToken::new()).await;
+        assert!(first.is_some());
+
+        // Second job queues behind the first and is cancelled while waiting.
+        let token = CancellationToken::new();
+        let waiting = acquire_slot(&lock, &token);
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut waiting).await.is_err());
+        token.cancel();
+        assert!(waiting.await.is_none());
+
+        // Slot is reusable once released.
+        drop(first);
+        assert!(acquire_slot(&lock, &CancellationToken::new()).await.is_some());
+    }
 
     #[test]
     fn stale_cleanup_keeps_the_replacement_cancellation_token() {
