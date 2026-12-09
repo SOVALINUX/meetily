@@ -93,7 +93,7 @@ impl TranscriptsRepository {
         let search_query = format!("%{}%", query.to_lowercase());
 
         let rows = sqlx::query_as::<_, (String, String, String, String)>(
-            "SELECT m.id, m.title, t.transcript, t.timestamp
+            "SELECT m.id, COALESCE(NULLIF(TRIM(m.user_title), ''), m.title), t.transcript, t.timestamp
              FROM meetings m
              JOIN transcripts t ON m.id = t.meeting_id
              WHERE LOWER(t.transcript) LIKE ?",

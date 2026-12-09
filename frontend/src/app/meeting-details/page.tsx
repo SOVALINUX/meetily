@@ -14,6 +14,7 @@ import { parseSummaryContent } from "@/lib/summary-content";
 interface MeetingDetailsResponse {
   id: string;
   title: string;
+  user_title?: string;
   created_at: string;
   updated_at: string;
   transcripts: Transcript[];
@@ -132,6 +133,7 @@ function MeetingDetailsContent() {
       setMeetingDetails({
         id: metadata.id,
         title: metadata.title,
+        user_title: metadata.user_title,
         created_at: metadata.created_at,
         updated_at: metadata.updated_at,
         transcripts: transcripts, // Paginated transcripts from hook

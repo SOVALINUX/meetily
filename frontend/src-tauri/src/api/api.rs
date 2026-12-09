@@ -120,7 +120,10 @@ pub struct DeleteMeetingRequest {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MeetingDetails {
     pub id: String,
+    /// Display title (user title if set, otherwise auto-generated).
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_title: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     pub transcripts: Vec<MeetingTranscript>,
@@ -146,7 +149,10 @@ pub struct MeetingTranscript {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct MeetingMetadata {
     pub id: String,
+    /// Display title (user title if set, otherwise auto-generated).
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user_title: Option<String>,
     pub created_at: String,
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -380,8 +386,8 @@ pub async fn api_get_meetings<R: Runtime>(
             let result: Vec<Meeting> = meeting_models
                 .into_iter()
                 .map(|m| Meeting {
+                    title: m.display_title(),
                     id: m.id,
-                    title: m.title,
                 })
                 .collect();
             Ok(result)
@@ -902,8 +908,9 @@ pub async fn api_get_meeting_metadata<R: Runtime>(
         Ok(Some(meeting)) => {
             log_info!("Successfully retrieved meeting metadata {}", meeting_id);
             Ok(MeetingMetadata {
+                title: meeting.display_title(),
+                user_title: meeting.user_title,
                 id: meeting.id,
-                title: meeting.title,
                 created_at: meeting.created_at.0.to_rfc3339(),
                 updated_at: meeting.updated_at.0.to_rfc3339(),
                 folder_path: meeting.folder_path,
@@ -990,9 +997,25 @@ pub async fn api_save_meeting_title<R: Runtime>(
         auth_token.is_some()
     );
     let pool = state.db_manager.pool();
-    match MeetingsRepository::update_meeting_title(pool, &meeting_id, &title).await {
+    match MeetingsRepository::set_user_title(pool, &meeting_id, &title).await {
         Ok(true) => {
             log_info!("Successfully saved meeting title");
+            // Mirror to metadata.json so the on-disk meeting folder stays self-describing.
+            // DB is source of truth; a mirror failure must not fail the save.
+            match MeetingsRepository::get_meeting_metadata(pool, &meeting_id).await {
+                Ok(Some(meeting)) => {
+                    if let Some(folder) = meeting.folder_path.filter(|p| !p.trim().is_empty()) {
+                        if let Err(e) = crate::summary::metadata::write_user_title_to_metadata(
+                            std::path::Path::new(&folder),
+                            Some(&title),
+                        ) {
+                            log_error!("Failed to write user title to metadata.json: {}", e);
+                        }
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => log_error!("Failed to load meeting folder for metadata.json: {}", e),
+            }
             Ok(serde_json::json!({"message": "Meeting title saved successfully"}))
         }
         Ok(false) => {
@@ -1075,7 +1098,7 @@ pub async fn open_meeting_folder<R: Runtime>(
 
     // Get meeting with folder_path
     let meeting: Option<MeetingModel> = sqlx::query_as(
-        "SELECT id, title, created_at, updated_at, folder_path FROM meetings WHERE id = ?",
+        "SELECT id, title, user_title, created_at, updated_at, folder_path FROM meetings WHERE id = ?",
     )
     .bind(&meeting_id)
     .fetch_optional(pool)

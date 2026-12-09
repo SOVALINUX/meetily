@@ -7,6 +7,7 @@ use std::sync::Mutex;
 use super::processor::language_name_from_code;
 
 const SUMMARY_LANGUAGE_FIELD: &str = "summary_language";
+const USER_TITLE_FIELD: &str = "user_title";
 const DETECTED_SUMMARY_LANGUAGE_FIELD: &str = "detected_summary_language";
 const METADATA_FILE: &str = "metadata.json";
 const METADATA_TEMP_FILE_PREFIX: &str = ".metadata.json.";
@@ -36,6 +37,12 @@ pub(crate) fn write_detected_summary_language_to_metadata(
     write_language_field_to_metadata(folder, DETECTED_SUMMARY_LANGUAGE_FIELD, summary_language)
 }
 
+/// Persist (or clear) the user-chosen meeting title in metadata.json.
+pub(crate) fn write_user_title_to_metadata(folder: &Path, title: Option<&str>) -> Result<()> {
+    let title = title.map(str::trim).filter(|t| !t.is_empty());
+    write_metadata_field(folder, USER_TITLE_FIELD, title.map(str::to_string))
+}
+
 fn read_language_field_from_metadata(folder: &Path, field: &str) -> Result<Option<String>> {
     let metadata_path = metadata_path(folder);
     if !metadata_path.exists() {
@@ -61,6 +68,13 @@ fn write_language_field_to_metadata(
     field: &str,
     summary_language: Option<&str>,
 ) -> Result<()> {
+    let normalised = summary_language
+        .map(normalise_supported_summary_language)
+        .transpose()?;
+    write_metadata_field(folder, field, normalised)
+}
+
+fn write_metadata_field(folder: &Path, field: &str, new_value: Option<String>) -> Result<()> {
     let _guard = METADATA_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let metadata_path = metadata_path(folder);
     let temp_path = metadata_temp_path(folder);
@@ -78,10 +92,9 @@ fn write_language_field_to_metadata(
     }
 
     let object = value.as_object_mut().expect("metadata value checked as object");
-    match summary_language {
-        Some(code) => {
-            let normalised = normalise_supported_summary_language(code)?;
-            object.insert(field.to_string(), Value::String(normalised));
+    match new_value {
+        Some(v) => {
+            object.insert(field.to_string(), Value::String(v));
         }
         None => {
             object.remove(field);
@@ -140,6 +153,28 @@ fn normalise_supported_summary_language(raw: &str) -> Result<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn user_title_is_written_preserving_fields_and_cleared_when_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("metadata.json"),
+            serde_json::to_string_pretty(&json!({"meeting_id": "m1", "meeting_name": "Auto"})).unwrap(),
+        )
+        .unwrap();
+
+        write_user_title_to_metadata(dir.path(), Some("  My Title ")).unwrap();
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("metadata.json")).unwrap()).unwrap();
+        assert_eq!(parsed["user_title"], "My Title");
+        assert_eq!(parsed["meeting_name"], "Auto");
+        assert_eq!(parsed["meeting_id"], "m1");
+
+        write_user_title_to_metadata(dir.path(), Some("  ")).unwrap();
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.path().join("metadata.json")).unwrap()).unwrap();
+        assert!(parsed.get("user_title").is_none());
+    }
 
     #[test]
     fn summary_language_missing_field_returns_none() {
