@@ -1,3 +1,4 @@
+use crate::summary::processor::language_name_from_code;
 use serde::{Deserialize, Serialize};
 
 /// Represents a single section in a meeting template
@@ -36,6 +37,11 @@ pub struct Template {
     /// High-priority extra instructions injected into the summary system prompt
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_instructions: Option<String>,
+
+    /// Summary output language code (e.g. "en"). When set, it replaces Auto detection
+    /// but yields to an explicit per-meeting or pinned language choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_language: Option<String>,
 }
 
 impl Template {
@@ -51,6 +57,12 @@ impl Template {
 
         if self.sections.is_empty() {
             return Err("Template must have at least one section".to_string());
+        }
+
+        if let Some(code) = &self.output_language {
+            if language_name_from_code(code).is_none() {
+                return Err(format!("Unsupported output language '{}'", code));
+            }
         }
 
         for (i, section) in self.sections.iter().enumerate() {
@@ -132,9 +144,31 @@ mod tests {
                 },
             ],
             prompt_instructions: None,
+            output_language: None,
         };
 
         assert!(template.validate().is_ok());
+    }
+
+    #[test]
+    fn test_validate_output_language() {
+        let mut template = Template {
+            name: "Test".to_string(),
+            description: "Test".to_string(),
+            sections: vec![TemplateSection {
+                title: "Test".to_string(),
+                instruction: "Test".to_string(),
+                format: "paragraph".to_string(),
+                item_format: None,
+                example_item_format: None,
+            }],
+            prompt_instructions: None,
+            output_language: Some("en".to_string()),
+        };
+        assert!(template.validate().is_ok());
+
+        template.output_language = Some("xx".to_string());
+        assert!(template.validate().is_err());
     }
 
     #[test]
@@ -144,6 +178,7 @@ mod tests {
             description: "A test template".to_string(),
             sections: vec![],
             prompt_instructions: None,
+            output_language: None,
         };
 
         assert!(template.validate().is_err());
@@ -164,6 +199,7 @@ mod tests {
                 },
             ],
             prompt_instructions: None,
+            output_language: None,
         };
 
         assert!(template.validate().is_err());

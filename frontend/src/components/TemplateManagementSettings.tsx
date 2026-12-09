@@ -19,6 +19,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { AUTO_VALUE, LANGUAGE_OPTIONS } from '@/lib/summary-languages';
 
 interface TemplateInfo {
   id: string;
@@ -41,6 +42,7 @@ interface TemplateFullDetails {
   description: string;
   sections: TemplateSectionFull[];
   prompt_instructions?: string;
+  output_language?: string | null;
 }
 
 const FORMAT_OPTIONS = ['paragraph', 'list', 'string'] as const;
@@ -234,6 +236,7 @@ export function TemplateManagementSettings() {
           description: editingTemplate.description,
           sections: editingTemplate.sections,
           prompt_instructions: editingTemplate.prompt_instructions?.trim() || undefined,
+          output_language: editingTemplate.output_language || undefined,
         },
         null,
         2
@@ -300,6 +303,7 @@ export function TemplateManagementSettings() {
         name: full.name,
         description: full.description,
         prompt_instructions: full.prompt_instructions || undefined,
+        output_language: full.output_language || undefined,
         sections: full.sections,
       };
       const json = JSON.stringify(exportData, null, 2);
@@ -348,6 +352,9 @@ export function TemplateManagementSettings() {
           name: parsed.name || '',
           description: parsed.description || '',
           prompt_instructions: parsed.prompt_instructions || '',
+          output_language: LANGUAGE_OPTIONS.some((o) => o.code === parsed.output_language)
+            ? parsed.output_language
+            : undefined,
           sections: (parsed.sections as any[]).map((s) => ({
             title: s.title || '',
             instruction: s.instruction || '',
@@ -535,6 +542,37 @@ export function TemplateManagementSettings() {
                   placeholder="Extra instructions added to the summary system prompt, e.g. tone, language, things to always include"
                   className="mt-1 w-full text-sm border border-gray-200 rounded-md px-3 py-2 min-h-[80px] resize-y focus:outline-none focus:ring-1 focus:ring-blue-400"
                 />
+              </div>
+              <div>
+                <label className="text-xs font-medium text-gray-500 uppercase tracking-wide">
+                  Summary language <span className="text-gray-400 normal-case">(optional)</span>
+                </label>
+                <Select
+                  value={editingTemplate.output_language || AUTO_VALUE}
+                  onValueChange={(val) =>
+                    setEditingTemplate({
+                      ...editingTemplate,
+                      output_language: val === AUTO_VALUE ? undefined : val,
+                    })
+                  }
+                >
+                  <SelectTrigger className="mt-1 w-56 h-9 text-sm">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={AUTO_VALUE} className="text-sm">
+                      Not set (use Auto / default)
+                    </SelectItem>
+                    {LANGUAGE_OPTIONS.map((o) => (
+                      <SelectItem key={o.code} value={o.code} className="text-sm">
+                        {o.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p className="mt-1 text-xs text-gray-400">
+                  Overrides Auto detection and the Settings default. A language chosen for a specific meeting still wins.
+                </p>
               </div>
               <div>
                 <label className="text-xs font-medium text-gray-500 uppercase tracking-wide mb-2 block">

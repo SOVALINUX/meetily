@@ -58,6 +58,8 @@ pub struct TemplateFullDetails {
     pub sections: Vec<TemplateSectionFull>,
     #[serde(default)]
     pub prompt_instructions: String,
+    #[serde(default)]
+    pub output_language: Option<String>,
 }
 
 /// Lists all available templates
@@ -185,6 +187,7 @@ pub async fn api_get_template_full<R: Runtime>(
         description: template.description,
         sections,
         prompt_instructions: template.prompt_instructions.unwrap_or_default(),
+        output_language: template.output_language,
     })
 }
 

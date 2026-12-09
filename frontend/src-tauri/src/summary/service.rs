@@ -838,6 +838,7 @@ mod tests {
                 example_item_format: None,
             }],
             prompt_instructions: None,
+            output_language: None,
         }
     }
 
