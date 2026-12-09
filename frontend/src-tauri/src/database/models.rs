@@ -6,9 +6,21 @@ use sqlx::FromRow;
 pub struct MeetingModel {
     pub id: String,
     pub title: String,
+    pub user_title: Option<String>,
     pub created_at: DateTimeUtc,
     pub updated_at: DateTimeUtc,
     pub folder_path: Option<String>,
+}
+
+impl MeetingModel {
+    /// Title to show: the user's title wins over the auto-generated one.
+    pub fn display_title(&self) -> String {
+        self.user_title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or(&self.title)
+            .to_string()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::Type)]

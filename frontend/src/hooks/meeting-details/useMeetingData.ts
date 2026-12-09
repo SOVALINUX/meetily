@@ -75,6 +75,8 @@ export function useMeetingData({ meeting, summaryData, onMeetingUpdated }: UseMe
 
   // Update meeting title from external source (e.g., AI summary)
   const updateMeetingTitle = useCallback((newTitle: string) => {
+    // A user-chosen title always wins over generated ones
+    if (meeting.user_title) return;
     console.log('📝 Updating meeting title to:', newTitle);
     setMeetingTitle(newTitle);
     const updatedMeetings = sidebarMeetings.map((m: CurrentMeeting) =>
@@ -82,7 +84,7 @@ export function useMeetingData({ meeting, summaryData, onMeetingUpdated }: UseMe
     );
     setMeetings(updatedMeetings);
     setCurrentMeeting({ id: meeting.id, title: newTitle });
-  }, [meeting.id, sidebarMeetings, setMeetings, setCurrentMeeting]);
+  }, [meeting.id, meeting.user_title, sidebarMeetings, setMeetings, setCurrentMeeting]);
 
   return {
     // State

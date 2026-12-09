@@ -62,7 +62,7 @@ impl MeetingsRepository {
 
         // Get meeting details
         let meeting: Option<MeetingModel> =
-            sqlx::query_as("SELECT id, title, created_at, updated_at, folder_path FROM meetings WHERE id = ?")
+            sqlx::query_as("SELECT id, title, user_title, created_at, updated_at, folder_path FROM meetings WHERE id = ?")
                 .bind(meeting_id)
                 .fetch_optional(&mut *transaction)
                 .await?;
@@ -97,8 +97,9 @@ impl MeetingsRepository {
                 .collect::<Vec<_>>();
 
             Ok(Some(MeetingDetails {
+                title: meeting.display_title(),
+                user_title: meeting.user_title,
                 id: meeting.id,
-                title: meeting.title,
                 created_at: meeting.created_at.0.to_rfc3339(),
                 updated_at: meeting.updated_at.0.to_rfc3339(),
                 transcripts: meeting_transcripts,
@@ -121,7 +122,7 @@ impl MeetingsRepository {
         }
 
         let meeting: Option<MeetingModel> =
-            sqlx::query_as("SELECT id, title, created_at, updated_at, folder_path FROM meetings WHERE id = ?")
+            sqlx::query_as("SELECT id, title, user_title, created_at, updated_at, folder_path FROM meetings WHERE id = ?")
                 .bind(meeting_id)
                 .fetch_optional(pool)
                 .await?;
@@ -199,7 +200,9 @@ impl MeetingsRepository {
         Ok(())
     }
 
-    pub async fn update_meeting_title(
+    /// Set the user-chosen title. The auto-generated `title` is left untouched
+    /// so later summarization cannot override it.
+    pub async fn set_user_title(
         pool: &SqlitePool,
         meeting_id: &str,
         new_title: &str,
@@ -216,7 +219,7 @@ impl MeetingsRepository {
         let now = Utc::now().naive_utc();
 
         let rows_affected =
-            sqlx::query("UPDATE meetings SET title = ?, updated_at = ? WHERE id = ?")
+            sqlx::query("UPDATE meetings SET user_title = ?, updated_at = ? WHERE id = ?")
                 .bind(new_title)
                 .bind(now)
                 .bind(meeting_id)
