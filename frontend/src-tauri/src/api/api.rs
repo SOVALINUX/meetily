@@ -30,7 +30,11 @@ pub struct ApiResponse<T> {
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Meeting {
     pub id: String,
+    /// Display title (user title if set, otherwise auto-generated).
     pub title: String,
+    /// Auto-generated title, kept even when the user renamed the meeting.
+    pub original_title: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -153,6 +157,8 @@ pub struct MeetingMetadata {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_title: Option<String>,
+    /// Auto-generated title, kept even when the user renamed the meeting.
+    pub original_title: String,
     pub created_at: String,
     pub updated_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -387,6 +393,8 @@ pub async fn api_get_meetings<R: Runtime>(
                 .into_iter()
                 .map(|m| Meeting {
                     title: m.display_title(),
+                    original_title: m.title,
+                    created_at: m.created_at.0.to_rfc3339(),
                     id: m.id,
                 })
                 .collect();
@@ -910,6 +918,7 @@ pub async fn api_get_meeting_metadata<R: Runtime>(
             Ok(MeetingMetadata {
                 title: meeting.display_title(),
                 user_title: meeting.user_title,
+                original_title: meeting.title,
                 id: meeting.id,
                 created_at: meeting.created_at.0.to_rfc3339(),
                 updated_at: meeting.updated_at.0.to_rfc3339(),

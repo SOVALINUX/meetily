@@ -18,6 +18,7 @@ import { useTemplates } from '@/hooks/meeting-details/useTemplates';
 import { useCopyOperations } from '@/hooks/meeting-details/useCopyOperations';
 import { useMeetingOperations } from '@/hooks/meeting-details/useMeetingOperations';
 import { useConfig } from '@/contexts/ConfigContext';
+import { formatMeetingHint } from '@/lib/meeting-hint';
 
 export default function PageContent({
   meeting,
@@ -251,6 +252,10 @@ export default function PageContent({
               onLoadMore={onLoadMore}
               meetingId={meeting.id}
               meetingFolderPath={meeting.folder_path}
+              meetingHint={formatMeetingHint(
+                meeting.created_at,
+                meeting.user_title ? meeting.original_title : meetingData.meetingTitle,
+              )}
               onRefetchTranscripts={onRefetchTranscripts}
             />
           }

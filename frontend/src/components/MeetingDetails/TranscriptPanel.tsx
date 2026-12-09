@@ -27,6 +27,7 @@ interface TranscriptPanelProps {
   // Retranscription props
   meetingId?: string;
   meetingFolderPath?: string | null;
+  meetingHint?: string;
   onRefetchTranscripts?: () => Promise<void>;
 }
 
@@ -47,6 +48,7 @@ export function TranscriptPanel({
   onLoadMore,
   meetingId,
   meetingFolderPath,
+  meetingHint,
   onRefetchTranscripts,
 }: TranscriptPanelProps) {
   // Convert transcripts to segments if pagination is not used but we want virtualization
@@ -75,6 +77,7 @@ export function TranscriptPanel({
           onOpenMeetingFolder={onOpenMeetingFolder}
           meetingId={meetingId}
           meetingFolderPath={meetingFolderPath}
+          meetingHint={meetingHint}
           onRefetchTranscripts={onRefetchTranscripts}
         />
       </div>
