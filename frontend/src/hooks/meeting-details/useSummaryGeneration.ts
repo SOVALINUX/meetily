@@ -19,10 +19,25 @@ import {
   readCachedDetectedSummaryLanguage,
   readPinnedSummaryLanguageDefault,
 } from '@/lib/summary-language-preferences';
+import { normaliseLanguageCode } from '@/lib/summary-languages';
 import { parseSummaryContent, readSummaryMetadata } from '@/lib/summary-content';
+
+async function readTemplateOutputLanguage(templateId: string): Promise<string | null> {
+  try {
+    const template = await invokeTauri<{ output_language?: string | null }>(
+      'api_get_template_full',
+      { templateId },
+    );
+    return normaliseLanguageCode(template.output_language);
+  } catch (err) {
+    console.warn('Failed to load template output language:', err);
+    return null;
+  }
+}
 
 async function resolveSummaryLanguage(
   meetingId: string,
+  templateId: string,
   transcriptTexts: string[]
 ): Promise<string | null> {
   try {
@@ -34,6 +49,10 @@ async function resolveSummaryLanguage(
       description: 'Using Auto for this generation.',
     });
   }
+
+  // A template's own language beats the global default and auto-detection.
+  const templateLanguage = await readTemplateOutputLanguage(templateId);
+  if (templateLanguage) return templateLanguage;
 
   // Global default from Settings takes precedence over auto-detection.
   const pinned = readPinnedSummaryLanguageDefault();
@@ -363,6 +382,7 @@ export function useSummaryGeneration({
 
       const summaryLanguage = await resolveSummaryLanguage(
         meeting.id,
+        selectedTemplate,
         transcriptTexts?.length ? transcriptTexts : [transcriptText],
       );
       if (!mountedRef.current || visibleMeetingIdRef.current !== meeting.id || generationId !== generationIdRef.current) {

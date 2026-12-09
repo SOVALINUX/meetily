@@ -3,7 +3,7 @@
 import { useState, useCallback } from 'react';
 import { Button } from '@/components/ui/button';
 import { ButtonGroup } from '@/components/ui/button-group';
-import { Copy, FolderOpen, RefreshCw } from 'lucide-react';
+import { Copy, FolderOpen, Info, RefreshCw } from 'lucide-react';
 import Analytics from '@/lib/analytics';
 import { RetranscribeDialog } from './RetranscribeDialog';
 import { useConfig } from '@/contexts/ConfigContext';
@@ -15,6 +15,7 @@ interface TranscriptButtonGroupProps {
   onOpenMeetingFolder: () => Promise<void>;
   meetingId?: string;
   meetingFolderPath?: string | null;
+  meetingHint?: string;
   onRefetchTranscripts?: () => Promise<void>;
 }
 
@@ -25,6 +26,7 @@ export function TranscriptButtonGroup({
   onOpenMeetingFolder,
   meetingId,
   meetingFolderPath,
+  meetingHint,
   onRefetchTranscripts,
 }: TranscriptButtonGroupProps) {
   const { betaFeatures } = useConfig();
@@ -39,6 +41,11 @@ export function TranscriptButtonGroup({
 
   return (
     <div className="flex items-center justify-center w-full gap-2">
+      {meetingHint && (
+        <span className="text-gray-400 hover:text-gray-600 cursor-help" title={meetingHint} aria-label={meetingHint}>
+          <Info size={16} />
+        </span>
+      )}
       <ButtonGroup>
         <Button
           variant="outline"

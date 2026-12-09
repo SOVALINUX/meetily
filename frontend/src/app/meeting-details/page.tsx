@@ -15,6 +15,7 @@ interface MeetingDetailsResponse {
   id: string;
   title: string;
   user_title?: string;
+  original_title?: string;
   created_at: string;
   updated_at: string;
   transcripts: Transcript[];
@@ -134,6 +135,7 @@ function MeetingDetailsContent() {
         id: metadata.id,
         title: metadata.title,
         user_title: metadata.user_title,
+        original_title: metadata.original_title,
         created_at: metadata.created_at,
         updated_at: metadata.updated_at,
         transcripts: transcripts, // Paginated transcripts from hook

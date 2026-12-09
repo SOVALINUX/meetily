@@ -3,7 +3,9 @@ use crate::database::repositories::{
 };
 use crate::summary::llm_client::LLMProvider;
 use crate::summary::language_detection::detect_summary_language;
-use crate::summary::metadata::read_detected_summary_language_from_metadata;
+use crate::summary::metadata::{
+    read_detected_summary_language_from_metadata, write_summary_info_to_metadata,
+};
 use crate::summary::processor::{
     clean_llm_markdown_detailed, extract_meeting_name_from_markdown, generate_meeting_summary,
     language_name_from_code, require_visible_markdown,
@@ -15,12 +17,28 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tokio_util::sync::CancellationToken;
 use log::{error, info, warn};
+
+/// Built-in AI runs a single local model at a time: summaries queue here, one whole job at a time,
+/// so queued jobs never interleave (and never reload the model) mid-summary.
+static BUILTIN_AI_LOCK: LazyLock<tokio::sync::Mutex<()>> =
+    LazyLock::new(|| tokio::sync::Mutex::new(()));
+
+/// Waits for the lock, or gives up (None) if the job is cancelled while queued.
+async fn acquire_slot<'a>(
+    lock: &'a tokio::sync::Mutex<()>,
+    cancellation_token: &CancellationToken,
+) -> Option<tokio::sync::MutexGuard<'a, ()>> {
+    tokio::select! {
+        guard = lock.lock() => Some(guard),
+        _ = cancellation_token.cancelled() => None,
+    }
+}
 
 static METADATA_CACHE: LazyLock<ModelMetadataCache> =
     LazyLock::new(|| ModelMetadataCache::new(Duration::from_secs(300)));
@@ -267,30 +285,29 @@ impl SummaryService {
         }
     }
 
+    async fn meeting_folder(pool: &SqlitePool, meeting_id: &str) -> Option<PathBuf> {
+        match MeetingsRepository::get_meeting_metadata(pool, meeting_id).await {
+            Ok(Some(meeting)) => meeting
+                .folder_path
+                .filter(|p| !p.trim().is_empty())
+                .map(PathBuf::from),
+            Ok(None) => {
+                warn!("Meeting not found while resolving its folder: {}", meeting_id);
+                None
+            }
+            Err(e) => {
+                warn!("Failed to resolve meeting folder (meeting_id={}): {}", meeting_id, e);
+                None
+            }
+        }
+    }
+
     async fn read_detected_summary_language(
         pool: &SqlitePool,
         meeting_id: &str,
     ) -> Option<String> {
-        let meeting = match MeetingsRepository::get_meeting_metadata(pool, meeting_id).await {
-            Ok(Some(meeting)) => meeting,
-            Ok(None) => {
-                warn!("Meeting not found while reading detected summary language: {}", meeting_id);
-                return None;
-            }
-            Err(e) => {
-                warn!(
-                    "Failed to read meeting metadata for detected summary language (meeting_id={}): {}",
-                    meeting_id, e
-                );
-                return None;
-            }
-        };
-
-        let Some(folder_path) = meeting.folder_path.filter(|p| !p.trim().is_empty()) else {
-            return None;
-        };
-
-        match read_detected_summary_language_from_metadata(Path::new(&folder_path)) {
+        let folder = Self::meeting_folder(pool, meeting_id).await?;
+        match read_detected_summary_language_from_metadata(&folder) {
             Ok(language) => language,
             Err(e) => {
                 warn!(
@@ -346,7 +363,6 @@ impl SummaryService {
         template_id: String,
         summary_language: Option<String>,
     ) {
-        let start_time = Instant::now();
         info!(
             "Starting background processing for meeting_id: {}",
             meeting_id
@@ -548,6 +564,17 @@ impl SummaryService {
             }),
         };
 
+        // A queued job that gets cancelled proceeds without the guard and exits at its first
+        // cancellation check inside generate_meeting_summary.
+        let builtin_guard = if provider == LLMProvider::BuiltInAI {
+            info!("Built-in AI: waiting for generation slot (meeting_id={})", meeting_id);
+            acquire_slot(&BUILTIN_AI_LOCK, &cancellation_token).await
+        } else {
+            None
+        };
+        // Measure generation time, not queue time.
+        let start_time = Instant::now();
+
         let client = reqwest::Client::new();
         let result = generate_meeting_summary(
             &client,
@@ -572,6 +599,7 @@ impl SummaryService {
         )
         .await;
 
+        drop(builtin_guard);
         let duration = start_time.elapsed().as_secs_f64();
 
         match result {
@@ -616,6 +644,22 @@ impl SummaryService {
                                     .await
                             {
                                 error!("Failed to update meeting name for {}: {}", meeting_id, error);
+                            }
+                        }
+                        if let Some(folder) = Self::meeting_folder(&pool, &meeting_id).await {
+                            // Output is English unless a non-English target was requested.
+                            let language = match summary_language.as_deref() {
+                                Some(code) if language_name_from_code(code).is_some_and(|n| n != "English") => code,
+                                _ => "en",
+                            };
+                            if let Err(error) = write_summary_info_to_metadata(
+                                &folder,
+                                &template.name,
+                                language,
+                                &model_provider,
+                                &model_name,
+                            ) {
+                                warn!("Failed to write summary info to metadata.json for {}: {}", meeting_id, error);
                             }
                         }
                         info!("Summary saved successfully for meeting_id: {}", meeting_id);
@@ -695,6 +739,25 @@ impl SummaryService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn slot_is_exclusive_and_cancellable_while_queued() {
+        let lock = tokio::sync::Mutex::new(());
+        let first = acquire_slot(&lock, &CancellationToken::new()).await;
+        assert!(first.is_some());
+
+        // Second job queues behind the first and is cancelled while waiting.
+        let token = CancellationToken::new();
+        let waiting = acquire_slot(&lock, &token);
+        tokio::pin!(waiting);
+        assert!(tokio::time::timeout(Duration::from_millis(50), &mut waiting).await.is_err());
+        token.cancel();
+        assert!(waiting.await.is_none());
+
+        // Slot is reusable once released.
+        drop(first);
+        assert!(acquire_slot(&lock, &CancellationToken::new()).await.is_some());
+    }
 
     #[test]
     fn stale_cleanup_keeps_the_replacement_cancellation_token() {
@@ -821,6 +884,7 @@ mod tests {
                 example_item_format: None,
             }],
             prompt_instructions: None,
+            output_language: None,
         }
     }
 

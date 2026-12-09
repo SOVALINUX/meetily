@@ -125,6 +125,7 @@ export interface MeetingMetadata {
   id: string;
   title: string;
   user_title?: string;
+  original_title?: string;
   created_at: string;
   updated_at: string;
   folder_path?: string;
