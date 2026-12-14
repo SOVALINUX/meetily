@@ -49,7 +49,6 @@ pub async fn split_meeting(pool: &SqlitePool, meeting_id: &str, segment_id: &str
 
     let new_id = format!("meeting-{}", Uuid::new_v4());
     let new_title = format!("{} (part 2)", meeting.display_title());
-    let new_created = meeting.created_at.0 + chrono::Duration::milliseconds((split_at * 1000.0) as i64);
 
     // Files first: cut into the new folder and temp head files. Nothing in the original changes yet.
     let old_folder = meeting
@@ -58,6 +57,15 @@ pub async fn split_meeting(pool: &SqlitePool, meeting_id: &str, segment_id: &str
         .map(Path::new)
         .filter(|p| p.is_dir())
         .map(Path::to_path_buf);
+    // Recording start (metadata.json) is the base; the DB created_at is the save time, after the recording ended.
+    let base_start = old_folder
+        .as_deref()
+        .and_then(|f| std::fs::read_to_string(f.join("metadata.json")).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|v| v["created_at"].as_str().and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok()))
+        .map(|d| d.with_timezone(&chrono::Utc))
+        .unwrap_or(meeting.created_at.0);
+    let new_created = base_start + chrono::Duration::milliseconds((split_at * 1000.0) as i64);
     let mut new_folder = None;
     let mut swaps = Vec::new();
     if let Some(old) = &old_folder {
@@ -314,7 +322,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let old = dir.path().join("old");
         std::fs::create_dir(&old).unwrap();
-        std::fs::write(old.join("metadata.json"), json!({"meeting_id":"m1","duration_seconds":80.0,"summary":{"x":1}}).to_string()).unwrap();
+        std::fs::write(old.join("metadata.json"), json!({"meeting_id":"m1","created_at":"2026-01-01T09:00:00+00:00","duration_seconds":80.0,"summary":{"x":1}}).to_string()).unwrap();
         std::fs::write(old.join("transcripts.json"), json!({"segments":[
             {"audio_start_time":0.0,"audio_end_time":10.0},{"audio_start_time":10.0,"audio_end_time":20.0},
             {"audio_start_time":60.0,"audio_end_time":70.0},{"audio_start_time":70.0,"audio_end_time":80.0}]}).to_string()).unwrap();
@@ -337,6 +345,10 @@ mod tests {
         let new_meta: Value = serde_json::from_str(&std::fs::read_to_string(new_folder.join("metadata.json")).unwrap()).unwrap();
         assert_eq!(new_meta["meeting_id"], new_id.as_str());
         assert_eq!(new_meta["duration_seconds"], 20.0);
+        // recording start (09:00) + 60s split offset, not DB created_at (10:00)
+        assert_eq!(new_meta["created_at"], "2026-01-01T09:01:00+00:00");
+        let (db_created,): (String,) = sqlx::query_as("SELECT created_at FROM meetings WHERE id = ?").bind(&new_id).fetch_one(&pool).await.unwrap();
+        assert!(db_created.starts_with("2026-01-01T09:01:00"), "{db_created}");
         assert!(new_meta.get("summary").is_none());
         let old_meta: Value = serde_json::from_str(&std::fs::read_to_string(old.join("metadata.json")).unwrap()).unwrap();
         assert_eq!(old_meta["duration_seconds"], 60.0);
