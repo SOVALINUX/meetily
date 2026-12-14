@@ -230,3 +230,27 @@ fn get_ffmpeg_install_dir() -> Result<PathBuf, anyhow::Error> {
     // Your existing logic for other platforms
     sidecar_dir().map_err(|e| anyhow::anyhow!(e))
 }
+
+/// Cut `input` to `output` (container/codec chosen by the output extension).
+/// Keeps `[start, end)` seconds; `None` leaves that side open. Re-encodes for sample-exact cuts.
+pub fn trim_audio(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    start: Option<f64>,
+    end: Option<f64>,
+) -> anyhow::Result<()> {
+    let ffmpeg = find_ffmpeg_path().ok_or_else(|| anyhow::anyhow!("ffmpeg not found"))?;
+    let mut cmd = std::process::Command::new(ffmpeg);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"]).arg(input).arg("-vn");
+    if let Some(start) = start {
+        cmd.arg("-ss").arg(format!("{start:.6}"));
+    }
+    if let Some(end) = end {
+        cmd.arg("-to").arg(format!("{end:.6}"));
+    }
+    let out = cmd.arg(output).output()?;
+    if !out.status.success() {
+        anyhow::bail!("ffmpeg failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+    }
+    Ok(())
+}

@@ -97,6 +97,11 @@ fn write_language_field_to_metadata(
 }
 
 fn write_metadata_field(folder: &Path, field: &str, new_value: Option<Value>) -> Result<()> {
+    write_metadata_fields(folder, vec![(field, new_value)])
+}
+
+/// Atomically set (`Some`) or remove (`None`) several metadata.json fields in one write.
+pub(crate) fn write_metadata_fields(folder: &Path, fields: Vec<(&str, Option<Value>)>) -> Result<()> {
     let _guard = METADATA_WRITE_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let metadata_path = metadata_path(folder);
     let temp_path = metadata_temp_path(folder);
@@ -114,12 +119,14 @@ fn write_metadata_field(folder: &Path, field: &str, new_value: Option<Value>) ->
     }
 
     let object = value.as_object_mut().expect("metadata value checked as object");
-    match new_value {
-        Some(v) => {
-            object.insert(field.to_string(), v);
-        }
-        None => {
-            object.remove(field);
+    for (field, new_value) in fields {
+        match new_value {
+            Some(v) => {
+                object.insert(field.to_string(), v);
+            }
+            None => {
+                object.remove(field);
+            }
         }
     }
 

@@ -45,6 +45,7 @@ pub mod database;
 #[cfg(feature = "e2e-harness")]
 pub mod e2e_harness;
 pub mod doodle;
+pub mod meeting_split;
 pub mod notifications;
 pub mod ollama;
 pub mod onboarding;
@@ -962,6 +963,7 @@ pub fn run() {
             api::api_save_meeting_notes,
             api::api_get_meeting_transcripts,
             api::api_save_meeting_title,
+            api::api_split_meeting,
             api::api_save_transcript,
             api::open_meeting_folder,
             api::test_backend_connection,
