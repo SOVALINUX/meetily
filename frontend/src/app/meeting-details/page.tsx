@@ -36,6 +36,8 @@ function MeetingDetailsContent() {
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [shouldAutoGenerate, setShouldAutoGenerate] = useState<boolean>(false);
   const [hasCheckedAutoGen, setHasCheckedAutoGen] = useState<boolean>(false);
+  // Bumped after a split to reload the summary (now reset) and remount the page content
+  const [reloadNonce, setReloadNonce] = useState(0);
 
   // Use pagination hook for efficient transcript loading
   const {
@@ -224,7 +226,7 @@ function MeetingDetailsContent() {
 
     loadData();
     return () => { cancelled = true; };
-  }, [meetingId]);
+  }, [meetingId, reloadNonce]);
 
   // Auto-generation check: runs when meeting is loaded with no summary
   useEffect(() => {
@@ -275,7 +277,7 @@ function MeetingDetailsContent() {
   }
 
   return <PageContent
-    key={meetingId}
+    key={`${meetingId}:${reloadNonce}`}
     initialSummary={summaryResponse}
     meeting={meetingDetails}
     summaryData={meetingSummary}
@@ -288,6 +290,11 @@ function MeetingDetailsContent() {
       await refetchMeetings();
     }}
     onRefetchTranscripts={refetch}
+    onMeetingSplit={async () => {
+      await refetch();
+      await refetchMeetings();
+      setReloadNonce((n) => n + 1);
+    }}
     // Pagination props for efficient transcript loading
     segments={segments}
     hasMore={hasMore}

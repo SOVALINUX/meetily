@@ -1038,6 +1038,21 @@ pub async fn api_save_meeting_title<R: Runtime>(
     }
 }
 
+/// Split a saved meeting at a transcript segment. Returns the new meeting's id.
+#[tauri::command]
+pub async fn api_split_meeting(
+    state: tauri::State<'_, AppState>,
+    meeting_id: String,
+    segment_id: String,
+) -> Result<String, String> {
+    crate::meeting_split::split_meeting(state.db_manager.pool(), &meeting_id, &segment_id)
+        .await
+        .map_err(|e| {
+            log_error!("Failed to split meeting {}: {:#}", meeting_id, e);
+            format!("Failed to split meeting: {}", e)
+        })
+}
+
 #[tauri::command]
 pub async fn api_save_transcript<R: Runtime>(
     _app: AppHandle<R>,

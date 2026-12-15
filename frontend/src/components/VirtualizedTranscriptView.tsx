@@ -9,6 +9,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import { RecordingStatusBar } from "./RecordingStatusBar";
 import { motion, AnimatePresence } from "framer-motion";
 import { TranscriptSegmentData } from "@/types";
+import { Scissors } from "lucide-react";
 
 export interface VirtualizedTranscriptViewProps {
     /** Transcript segments to display */
@@ -34,6 +35,10 @@ export interface VirtualizedTranscriptViewProps {
     totalCount?: number;
     loadedCount?: number;
     onLoadMore?: () => void;
+
+    /** Per-segment "Split meeting here" action (saved meetings only) */
+    onSplitSegment?: (segmentId: string) => void;
+    splitDisabled?: boolean;
 }
 
 // Threshold for enabling virtualization (below this, use simple rendering)
@@ -72,6 +77,8 @@ const TranscriptSegment = memo(function TranscriptSegment({
     isStreaming,
     showConfidence,
     speaker,
+    onSplit,
+    splitDisabled,
 }: {
     id: string;
     timestamp: number;
@@ -80,11 +87,13 @@ const TranscriptSegment = memo(function TranscriptSegment({
     isStreaming: boolean;
     showConfidence: boolean;
     speaker?: string;
+    onSplit?: () => void;
+    splitDisabled?: boolean;
 }) {
     const displayText = cleanStopWords(text) || (text.trim() === '' ? '[Silence]' : text);
 
     return (
-        <div id={`segment-${id}`} className="mb-3">
+        <div id={`segment-${id}`} className="group mb-3">
             <div className="flex items-start gap-2">
                 <Tooltip>
                     <TooltipTrigger>
@@ -121,6 +130,18 @@ const TranscriptSegment = memo(function TranscriptSegment({
                         </p>
                     )}
                 </div>
+                {onSplit && (
+                    <button
+                        type="button"
+                        onClick={onSplit}
+                        disabled={splitDisabled}
+                        aria-label="Split meeting here"
+                        title={splitDisabled ? 'Unavailable while recording or processing' : 'Split meeting here'}
+                        className="mt-1 flex-shrink-0 rounded p-1 text-gray-400 opacity-0 transition-opacity hover:bg-gray-100 hover:text-gray-700 focus:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-0 disabled:group-hover:opacity-40"
+                    >
+                        <Scissors className="h-3.5 w-3.5" />
+                    </button>
+                )}
             </div>
         </div>
     );
@@ -140,6 +161,8 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
     totalCount = 0,
     loadedCount = 0,
     onLoadMore,
+    onSplitSegment,
+    splitDisabled = false,
 }) => {
     // Create scroll ref first - shared between virtualizer and auto-scroll hook
     const scrollRef = useRef<HTMLDivElement>(null);
@@ -236,6 +259,10 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
         return () => scrollElement.removeEventListener('scroll', handleScroll);
     }, [onLoadMore, hasMore, isLoadingMore, isRecording]);
 
+    // Splitting before the first segment would leave an empty part, so it gets no action.
+    const splitHandler = (segmentId: string, index: number) =>
+        onSplitSegment && !isRecording && index > 0 ? () => onSplitSegment(segmentId) : undefined;
+
     // Use simple rendering for small lists, virtualization for large lists
     const useVirtualization = segments.length >= VIRTUALIZATION_THRESHOLD;
 
@@ -313,6 +340,8 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                         speaker={segment.speaker}
+                                        onSplit={splitHandler(segment.id, virtualRow.index)}
+                                        splitDisabled={splitDisabled}
                                     />
                                 </div>
                             );
@@ -352,7 +381,7 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                 // Simple rendering for small lists (better animations)
                 <>
                     <div className="space-y-1">
-                        {segments.map((segment) => {
+                        {segments.map((segment, index) => {
                             const isStreaming = streamingSegmentId === segment.id;
 
                             return (
@@ -370,6 +399,8 @@ export const VirtualizedTranscriptView: React.FC<VirtualizedTranscriptViewProps>
                                         isStreaming={isStreaming}
                                         showConfidence={showConfidence}
                                         speaker={segment.speaker}
+                                        onSplit={splitHandler(segment.id, index)}
+                                        splitDisabled={splitDisabled}
                                     />
                                 </motion.div>
                             );

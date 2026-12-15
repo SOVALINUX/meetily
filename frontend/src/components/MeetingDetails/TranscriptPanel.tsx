@@ -29,6 +29,10 @@ interface TranscriptPanelProps {
   meetingFolderPath?: string | null;
   meetingHint?: string;
   onRefetchTranscripts?: () => Promise<void>;
+
+  // Split-meeting action
+  onSplitSegment?: (segmentId: string) => void;
+  splitDisabled?: boolean;
 }
 
 export function TranscriptPanel({
@@ -50,6 +54,8 @@ export function TranscriptPanel({
   meetingFolderPath,
   meetingHint,
   onRefetchTranscripts,
+  onSplitSegment,
+  splitDisabled,
 }: TranscriptPanelProps) {
   // Convert transcripts to segments if pagination is not used but we want virtualization
   const convertedSegments = useMemo(() => {
@@ -98,6 +104,8 @@ export function TranscriptPanel({
           totalCount={totalCount}
           loadedCount={loadedCount}
           onLoadMore={onLoadMore}
+          onSplitSegment={onSplitSegment}
+          splitDisabled={splitDisabled}
         />
       </div>
 

@@ -18,6 +18,8 @@ import { useTemplates } from '@/hooks/meeting-details/useTemplates';
 import { useCopyOperations } from '@/hooks/meeting-details/useCopyOperations';
 import { useMeetingOperations } from '@/hooks/meeting-details/useMeetingOperations';
 import { useConfig } from '@/contexts/ConfigContext';
+import { useRecordingState } from '@/contexts/RecordingStateContext';
+import { ConfirmationModal } from '@/components/ConfirmationModel/confirmation-modal';
 import { formatMeetingHint } from '@/lib/meeting-hint';
 
 export default function PageContent({
@@ -28,6 +30,7 @@ export default function PageContent({
   onAutoGenerateComplete,
   onMeetingUpdated,
   onRefetchTranscripts,
+  onMeetingSplit,
   // Pagination props for efficient transcript loading
   segments,
   hasMore,
@@ -43,6 +46,7 @@ export default function PageContent({
   onAutoGenerateComplete?: () => void;
   onMeetingUpdated?: () => Promise<void>;
   onRefetchTranscripts?: () => Promise<void>;
+  onMeetingSplit?: () => Promise<void>;
   // Pagination props
   segments?: any[];
   hasMore?: boolean;
@@ -104,6 +108,7 @@ export default function PageContent({
 
   // Sidebar context
   const { serverAddress } = useSidebar();
+  const recording = useRecordingState();
 
   // Get model config from ConfigContext
   const { modelConfig, setModelConfig, isModelConfigLoading } = useConfig();
@@ -175,6 +180,26 @@ export default function PageContent({
   const meetingOperations = useMeetingOperations({
     meeting,
   });
+
+  // Split meeting: confirm, call backend, then refresh the original and the sidebar list.
+  const [splitSegmentId, setSplitSegmentId] = useState<string | null>(null);
+  const splitDisabled =
+    recording.isRecording || recording.isProcessing || recording.isStopping || recording.isSaving
+    || ['processing', 'summarizing', 'regenerating'].includes(summaryGeneration.summaryStatus);
+
+  const handleSplitConfirm = async () => {
+    const segmentId = splitSegmentId;
+    setSplitSegmentId(null);
+    if (!segmentId) return;
+    try {
+      await invoke<string>('api_split_meeting', { meetingId: meeting.id, segmentId });
+      toast.success('Meeting split in two');
+      await onMeetingSplit?.();
+    } catch (error) {
+      console.error('Failed to split meeting:', error);
+      toast.error(`Failed to split meeting: ${error}`);
+    }
+  };
 
   // Track page view
   useEffect(() => {
@@ -257,6 +282,8 @@ export default function PageContent({
                 meeting.user_title ? meeting.original_title : meetingData.meetingTitle,
               )}
               onRefetchTranscripts={onRefetchTranscripts}
+              onSplitSegment={setSplitSegmentId}
+              splitDisabled={splitDisabled}
             />
           }
           summary={
@@ -292,6 +319,14 @@ export default function PageContent({
           }
         />
       </div>
+      <ConfirmationModal
+        isOpen={splitSegmentId !== null}
+        title="Split meeting"
+        confirmLabel="Split"
+        text="This segment and everything after it will move to a new meeting. The summary will be reset in both meetings; regenerate it manually."
+        onConfirm={handleSplitConfirm}
+        onCancel={() => setSplitSegmentId(null)}
+      />
     </motion.div>
   );
 }
